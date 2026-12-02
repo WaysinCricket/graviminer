@@ -86,6 +86,11 @@ describe("terrain generation", () => {
       Cell.OreSilver,
       Cell.OreGold,
       Cell.OreCrystal,
+      Cell.Ice,
+      Cell.Mud,
+      Cell.LooseRock,
+      Cell.LooseHardRock,
+      Cell.OreExplosive,
     ]).toContain(deep);
   });
 });

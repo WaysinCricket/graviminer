@@ -1,8 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { EnergySystem } from "../src/mining/EnergySystem";
+import { ENERGY_GRACE, ENERGY_MAX } from "../src/game/constants";
 import { Cell, digCost, oreEnergy, oreScore } from "../src/terrain/materials";
 
 describe("EnergySystem", () => {
+  it("defaults to a full ENERGY_MAX tank", () => {
+    const e = new EnergySystem();
+    expect(e.max).toBe(ENERGY_MAX);
+    expect(e.energy).toBe(ENERGY_MAX);
+    expect(ENERGY_MAX).toBe(200);
+    expect(ENERGY_GRACE).toBe(4);
+  });
+
+  it("uses the v0.5 dig costs", () => {
+    expect(digCost(Cell.Soil)).toBeCloseTo(0.24, 8);
+    expect(digCost(Cell.Clay)).toBeCloseTo(0.45, 8);
+    expect(digCost(Cell.Rock)).toBeCloseTo(0.80, 8);
+    expect(digCost(Cell.HardRock)).toBeCloseTo(1.30, 8);
+  });
+
   it("starts at max energy with zero score", () => {
     const e = new EnergySystem(100);
     expect(e.energy).toBe(100);
@@ -84,6 +100,14 @@ describe("EnergySystem", () => {
     expect(e.isGameOver(2)).toBe(false);
     e.tickDepleted(1.2);
     expect(e.isGameOver(2)).toBe(true);
+  });
+
+  it("uses a 4 second default grace window", () => {
+    const e = new EnergySystem(ENERGY_MAX, 0);
+    e.tickDepleted(3.9);
+    expect(e.isGameOver()).toBe(false);
+    e.tickDepleted(0.2);
+    expect(e.isGameOver()).toBe(true);
   });
 
   it("touching ore during the grace window cancels game over", () => {

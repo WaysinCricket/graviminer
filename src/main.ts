@@ -74,6 +74,7 @@ platform.attachInput(canvas, (sample) => {
     if (
       result.uiClick.startsWith("quality") ||
       result.uiClick === "play" ||
+      result.uiClick === "daily" ||
       result.uiClick === "again" ||
       result.uiClick === "restart"
     ) {

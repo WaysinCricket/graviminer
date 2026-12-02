@@ -8,11 +8,14 @@ import {
   STUDIO_CREDIT,
   SURFACE_Y,
   CHUNK_CELLS,
+  EXPLOSIVE_FUSE,
   VIEW_WIDTH,
   WORLD_CHUNKS_X,
   WORLD_WIDTH,
 } from "../game/constants";
+import { todaysBest } from "../game/daily";
 import type { GameState } from "../game/GameState";
+import { biomeLabel } from "../terrain/biomes";
 import { QUALITY_PRESETS, type QualityId } from "../game/quality";
 import type { HighScore } from "../platform/types";
 import { isOreExposedAt } from "../terrain/blocking";
@@ -22,6 +25,7 @@ import {
   LABELS,
   hitButton,
   layoutScreen,
+  layoutSoftlockPrompt,
   type LayoutFlags,
   type ScreenLayout,
   type UiButton,
@@ -269,7 +273,34 @@ export function renderWorld(
     state.phase !== "settings" || state.settingsFrom !== "title";
   if (showMiner) {
     const lampOn = state.phase === "title" || (state.phase === "playing" && !state.energy.isDepleted());
+    if (state.phase === "playing" && state.resonance.layer > 0) {
+      drawResonanceGlow(ctx, state.miner.x, state.miner.y, state.resonance.layer);
+    }
     drawMiner(ctx, state.miner, lampOn);
+    if (state.phase === "playing" && state.resonance.layer > 0) {
+      drawResonanceBadge(ctx, state.miner.x, state.miner.y - state.miner.radius - 10, state.resonance.layer);
+    }
+  }
+  if (state.phase === "playing" || state.phase === "paused" || state.phase === "gameover") {
+    for (const rock of state.rocks) drawLooseRock(ctx, rock);
+    for (const charge of state.charges) {
+      if (charge.alive) drawCharge(ctx, charge);
+    }
+  }
+  if (state.phase === "gameover" && state.replay.playing) {
+    const pose = state.replay.poseAt();
+    if (pose) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      // Simplified ghost: just the body pose, not a full character redraw with lamp.
+      ctx.translate(pose.x, pose.y);
+      ctx.rotate(-pose.angle);
+      ctx.fillStyle = Color.paper;
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   if (state.debugCollision && state.phase !== "title") {
@@ -330,7 +361,7 @@ export function renderUi(
 
   if (state.phase === "playing") drawHud(ctx, state, screen);
 
-  if (state.phase === "title") drawTitle(ctx, highScore, screen);
+  if (state.phase === "title") drawTitle(ctx, state, highScore, screen);
   if (state.phase === "paused") drawPaused(ctx, screen);
   if (state.phase === "settings") drawSettingsPanel(ctx, screen);
   if (state.phase === "gameover") drawGameOver(ctx, state, highScore, screen);
@@ -384,6 +415,8 @@ export function renderUi(
     ctx.fillText(state.energy.isDepleted() ? LABELS.noEnergy : LABELS.digBlocked, VIEW_WIDTH / 2, y + 16);
     ctx.restore();
   }
+
+  if (state.phase === "playing") drawSoftlockOverlay(ctx, state, screen, hoverId);
 
   if (state.showPerf) drawPerfHud(ctx, state, screen);
   ctx.restore();
@@ -502,8 +535,17 @@ function drawHud(ctx: CanvasRenderingContext2D, state: GameState, screen: Screen
     ctx.textBaseline = "middle";
     ctx.fillText(value, slot.x, slot.y + 2);
   };
-  drawStat(hud.depth, LABELS.depth, formatDepth(state.depthMeters));
+  const biome = biomeLabel(state.biome);
+  const depthLabel = biome ? `${LABELS.depth} · ${biome}` : LABELS.depth;
+  drawStat(hud.depth, depthLabel, formatDepth(state.depthMeters));
   drawStat(hud.score, LABELS.score, String(state.energy.score));
+  if (state.resonance.layer > 0) {
+    ctx.fillStyle = Color.primary;
+    ctx.font = font(Type.hud, 700);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${state.resonance.layer}×`, box.x + box.w - 8, box.y + box.h / 2);
+  }
   ctx.restore();
 }
 
@@ -529,7 +571,7 @@ function drawPerfHud(ctx: CanvasRenderingContext2D, state: GameState, screen: Sc
   ctx.restore();
 }
 
-function drawTitle(ctx: CanvasRenderingContext2D, highScore: HighScore | null, screen: ScreenLayout): void {
+function drawTitle(ctx: CanvasRenderingContext2D, state: GameState, highScore: HighScore | null, screen: ScreenLayout): void {
   ctx.save();
   ctx.fillStyle = "rgba(28, 26, 24, 0.28)";
   ctx.fillRect(0, 0, VIEW_WIDTH, screen.content.y + screen.content.h + 32);
@@ -549,10 +591,15 @@ function drawTitle(ctx: CanvasRenderingContext2D, highScore: HighScore | null, s
     ctx.fillStyle = "rgba(247, 244, 239, 0.8)";
     ctx.fillText("挖掘即移动，重力完成其余。", screen.subtitle.x, screen.subtitle.y);
   }
-  if (screen.highScore && highScore && highScore.score > 0) {
+  if (screen.highScore) {
+    const today = todaysBest(state.dailyBoard, state.dailyDate);
     ctx.font = font(Type.caption, 600);
     ctx.fillStyle = "rgba(247, 244, 239, 0.75)";
-    ctx.fillText(`最高纪录  ${highScore.score}  /  ${Math.floor(highScore.depth)} m`, screen.highScore.x, screen.highScore.y);
+    if (today && today.score > 0) {
+      ctx.fillText(`今日最佳  ${today.score}  /  ${Math.floor(today.depth)} m`, screen.highScore.x, screen.highScore.y);
+    } else if (highScore && highScore.score > 0) {
+      ctx.fillText(`最高纪录  ${highScore.score}  /  ${Math.floor(highScore.depth)} m`, screen.highScore.x, screen.highScore.y);
+    }
   }
   if (screen.credits) {
     ctx.font = font(Type.micro, 500);
@@ -688,12 +735,12 @@ function drawGameOver(
   if (screen.title) {
     ctx.fillStyle = Color.paper;
     ctx.font = font(Type.title, 700);
-    ctx.fillText(LABELS.gameover, screen.title.x, screen.title.y);
+    ctx.fillText(gameOverTitle(state), screen.title.x, screen.title.y);
   }
   if (screen.subtitle) {
     ctx.fillStyle = "rgba(247, 244, 239, 0.7)";
     ctx.font = font(Type.body, 500);
-    ctx.fillText("这一轮到此为止。", screen.subtitle.x, screen.subtitle.y);
+    ctx.fillText(gameOverSubtitle(state), screen.subtitle.x, screen.subtitle.y);
   }
 
   const drawBigStat = (slot: { x: number; y: number } | undefined, label: string, value: string) => {
@@ -707,6 +754,10 @@ function drawGameOver(
   };
   drawBigStat(screen.score, LABELS.score, String(state.energy.score));
   drawBigStat(screen.depth, LABELS.depth, formatDepth(state.depthMeters));
+  drawBigStat(screen.resonance, LABELS.resonance, String(state.resonance.peakLayer));
+  drawBigStat(screen.blast, LABELS.blast, String(Math.max(state.biggestBlast, state.biggestCollapse)));
+
+  if (screen.replay) drawReplayCard(ctx, state, screen.replay);
 
   if (screen.highScore) {
     const isBest =
@@ -721,10 +772,172 @@ function drawGameOver(
       ctx.fillText(`最高纪录  ${highScore.score}`, screen.highScore.x, screen.highScore.y);
     }
   }
+  if (screen.daily && state.dailyRun) {
+    const today = todaysBest(state.dailyBoard, state.dailyDate);
+    ctx.fillStyle = "rgba(247, 244, 239, 0.65)";
+    ctx.font = font(Type.caption, 500);
+    const line = today ? `${LABELS.dailyBest}  ${today.score}` : LABELS.daily;
+    ctx.fillText(line, screen.daily.x, screen.daily.y);
+  }
   if (screen.credits) {
     ctx.fillStyle = "rgba(247, 244, 239, 0.4)";
     ctx.font = font(Type.micro, 500);
     ctx.fillText(CREDIT_LINE, screen.credits.x, screen.credits.y);
   }
   ctx.restore();
+}
+
+function gameOverTitle(state: GameState): string {
+  if (state.endReason === "TRAPPED") return LABELS.gameoverTrapped;
+  if (state.endReason === "ABANDONED") return LABELS.gameoverAbandoned;
+  return LABELS.gameover;
+}
+
+function gameOverSubtitle(state: GameState): string {
+  if (state.endReason === "TRAPPED") return LABELS.gameoverTrappedSub;
+  if (state.endReason === "ABANDONED") return LABELS.gameoverAbandonedSub;
+  return LABELS.gameoverEnergySub;
+}
+
+function drawSoftlockOverlay(
+  ctx: CanvasRenderingContext2D,
+  state: GameState,
+  screen: ScreenLayout,
+  hoverId: string | null,
+): void {
+  const countdown = state.softlock.trapCountdown;
+  if (countdown > 0) {
+    const y = (screen.hud?.box.y ?? 16) + 68;
+    ctx.save();
+    fillRound(ctx, 56, y, VIEW_WIDTH - 112, 36, Radius.pill, Color.warn);
+    ctx.fillStyle = Color.warnInk;
+    ctx.font = font(Type.caption, 700);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(`${LABELS.trappedHint}  ${Math.ceil(countdown)}`, VIEW_WIDTH / 2, y + 18);
+    ctx.restore();
+  }
+
+  if (!state.softlock.promptVisible) return;
+  const buttons = layoutSoftlockPrompt(state.viewHeight, state.safeView);
+  const top = buttons.reduce((m, b) => Math.min(m, b.y), state.viewHeight) - 52;
+  ctx.save();
+  fillRound(ctx, 32, top, VIEW_WIDTH - 64, 44, Radius.pill, Color.hint);
+  ctx.fillStyle = Color.hintInk;
+  ctx.font = font(Type.caption, 600);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(LABELS.stuckHint, VIEW_WIDTH / 2, top + 22);
+  ctx.restore();
+  for (const b of buttons) {
+    const primary = b.id === "abandon";
+    drawButton(ctx, b, hoverId === b.id, false, false, primary);
+  }
+}
+
+function drawResonanceGlow(ctx: CanvasRenderingContext2D, x: number, y: number, layer: number): void {
+  ctx.save();
+  const r = 18 + layer * 3;
+  const g = ctx.createRadialGradient(x, y, 6, x, y, r);
+  g.addColorStop(0, "rgba(196, 92, 62, 0.28)");
+  g.addColorStop(1, "rgba(196, 92, 62, 0)");
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawResonanceBadge(ctx: CanvasRenderingContext2D, x: number, y: number, layer: number): void {
+  ctx.save();
+  ctx.font = font(Type.caption, 700);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = Color.primary;
+  ctx.fillText(String(layer), x, y);
+  ctx.restore();
+}
+
+function drawLooseRock(ctx: CanvasRenderingContext2D, rock: { body: { x: number; y: number; angle: number; radius: number }; cell: number }): void {
+  const paint = materialPaint(rock.cell);
+  ctx.save();
+  ctx.translate(rock.body.x, rock.body.y);
+  ctx.rotate(-rock.body.angle);
+  ctx.fillStyle = paint.fill;
+  ctx.beginPath();
+  ctx.arc(0, 0, rock.body.radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(40, 42, 46, 0.35)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(-rock.body.radius * 0.4, -rock.body.radius * 0.2);
+  ctx.lineTo(rock.body.radius * 0.2, rock.body.radius * 0.45);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCharge(ctx: CanvasRenderingContext2D, charge: { body: { x: number; y: number; radius: number }; fuse: number; pending: number }): void {
+  const { body } = charge;
+  const t = charge.pending > 0 ? 0.15 : Math.max(0, charge.fuse) / EXPLOSIVE_FUSE;
+  const blink = charge.pending > 0 || Math.floor(charge.fuse * 8) % 2 === 0;
+  ctx.save();
+  ctx.translate(body.x, body.y);
+  ctx.fillStyle = blink ? Color.primary : "#8E3A28";
+  ctx.beginPath();
+  ctx.arc(0, 0, body.radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = Color.paper;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, body.radius + 4, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * t);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawReplayCard(ctx: CanvasRenderingContext2D, state: GameState, box: { x: number; y: number; w: number; h: number }): void {
+  const clip = state.replay.clip;
+  fillRound(ctx, box.x, box.y, box.w, box.h, Radius.md, "rgba(247, 244, 239, 0.12)");
+  ctx.fillStyle = "rgba(247, 244, 239, 0.6)";
+  ctx.font = font(Type.statLabel, 600);
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  ctx.fillText(LABELS.replay, box.x + 12, box.y + 16);
+  if (!clip || clip.samples.length < 2) {
+    ctx.fillStyle = "rgba(247, 244, 239, 0.45)";
+    ctx.font = font(Type.caption, 500);
+    ctx.fillText("—", box.x + 12, box.y + box.h / 2 + 8);
+    return;
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of clip.samples) {
+    if (s.x < minX) minX = s.x;
+    if (s.y < minY) minY = s.y;
+    if (s.x > maxX) maxX = s.x;
+    if (s.y > maxY) maxY = s.y;
+  }
+  const pad = 16;
+  const innerW = box.w - pad * 2;
+  const innerH = box.h - 28;
+  const spanX = Math.max(40, maxX - minX);
+  const spanY = Math.max(40, maxY - minY);
+  const scale = Math.min(innerW / spanX, innerH / spanY);
+  const ox = box.x + pad + (innerW - spanX * scale) / 2;
+  const oy = box.y + 22 + (innerH - spanY * scale) / 2;
+  const mapX = (x: number) => ox + (x - minX) * scale;
+  const mapY = (y: number) => oy + (y - minY) * scale;
+  ctx.strokeStyle = "rgba(247, 244, 239, 0.7)";
+  ctx.lineWidth = 2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  clip.samples.forEach((s, i) => {
+    if (i === 0) ctx.moveTo(mapX(s.x), mapY(s.y));
+    else ctx.lineTo(mapX(s.x), mapY(s.y));
+  });
+  ctx.stroke();
+  const pose = state.replay.poseAt() ?? clip.samples[clip.samples.length - 1]!;
+  ctx.fillStyle = Color.primary;
+  ctx.beginPath();
+  ctx.arc(mapX(pose.x), mapY(pose.y), 4, 0, Math.PI * 2);
+  ctx.fill();
 }

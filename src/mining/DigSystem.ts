@@ -7,7 +7,7 @@ import {
   MINER_RADIUS,
 } from "../game/constants";
 import type { MinerBody } from "../physics/MinerBody";
-import { Cell, isDiggable } from "../terrain/materials";
+import { Cell, digCost, isDiggable } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { EnergySystem } from "./EnergySystem";
 
@@ -276,4 +276,148 @@ export function laneAimPoint(
     if (cell !== undefined && isDiggable(cell)) return { x, y };
   }
   return { x: startX + fx * (MINER_RADIUS * 0.4), y: startY + fy * (MINER_RADIUS * 0.4) };
+}
+
+export interface LegalDigQuery {
+  /** True if any of the three hold-to-dig lanes or a swipe in the sector can afford a legal cell. */
+  hasLegal: boolean;
+  /** Cheapest affordable legal dig, or Infinity if none. */
+  cheapestCost: number;
+  /** Affordable swipe-reachable diggable cells in the facing sector. */
+  swipeCells: number;
+  /** Affordable immediately-reachable cells for left / forward / right lanes. */
+  laneCells: [number, number, number];
+}
+
+/**
+ * Read-only: can the miner legally dig with the three lane buttons or a swipe,
+ * and is remaining energy enough to pay for at least one such cell?
+ * Does not modify terrain or spend energy.
+ */
+export function queryLegalDig(
+  world: TerrainWorld,
+  body: MinerBody,
+  energy: EnergySystem,
+): LegalDigQuery {
+  const budget = energy.energy;
+  const scale = energy.costScale ?? 1;
+  let cheapest = Infinity;
+  let swipeCells = 0;
+
+  const swipe = collectSwipeCandidates(world, body);
+  for (const c of swipe) {
+    const cost = digCost(c.cell) * scale;
+    if (cost > 0 && cost <= budget + 1e-10) {
+      swipeCells++;
+      if (cost < cheapest) cheapest = cost;
+    }
+  }
+
+  const laneCells: [number, number, number] = [0, 0, 0];
+  const lanes: DigLane[] = [-1, 0, 1];
+  for (let i = 0; i < lanes.length; i++) {
+    const reachable = collectLaneStartCandidates(world, body, lanes[i]!);
+    let n = 0;
+    for (const c of reachable) {
+      const cost = digCost(c.cell) * scale;
+      if (cost > 0 && cost <= budget + 1e-10) {
+        n++;
+        if (cost < cheapest) cheapest = cost;
+      }
+    }
+    laneCells[i] = n;
+  }
+
+  return {
+    hasLegal: swipeCells > 0 || laneCells[0] > 0 || laneCells[1] > 0 || laneCells[2] > 0,
+    cheapestCost: cheapest,
+    swipeCells,
+    laneCells,
+  };
+}
+
+function collectSwipeCandidates(
+  world: TerrainWorld,
+  body: MinerBody,
+  brush = DIG_BRUSH,
+  range = DIG_RANGE,
+): { i: number; j: number; cell: number }[] {
+  const reach = range + brush;
+  const out: { i: number; j: number; cell: number }[] = [];
+  const inner2 = (MINER_RADIUS - CELL * 0.2) ** 2;
+  world.forCellsInRect(body.x - reach, body.y - reach, body.x + reach, body.y + reach, (i, j, cell) => {
+    if (!isDiggable(cell)) return;
+    const x = (i + 0.5) * CELL;
+    const y = (j + 0.5) * CELL;
+    const mdx = x - body.x;
+    const mdy = y - body.y;
+    if (mdx * mdx + mdy * mdy < inner2) return;
+    if (!pointInDigSector(x, y, body, range + brush * 0.25)) return;
+    out.push({ i, j, cell });
+  });
+  return out;
+}
+
+function collectLaneStartCandidates(
+  world: TerrainWorld,
+  body: MinerBody,
+  lane: DigLane,
+  range = DIG_RANGE,
+  tunnelR = DIG_TUNNEL_RADIUS,
+): { i: number; j: number; cell: number }[] {
+  const { fx, fy } = laneFacing(body, lane);
+  const px = -fy;
+  const py = fx;
+  const ox = body.x + px * lane * MINER_RADIUS * 0.4;
+  const oy = body.y + py * lane * MINER_RADIUS * 0.4;
+  const halfAngle = DIG_HALF_ANGLE * 1.05;
+  const reach = range + tunnelR * 0.15;
+  const candidates: { i: number; j: number; cell: number }[] = [];
+
+  world.forCellsInRect(ox - reach, oy - reach, ox + reach, oy + reach, (i, j, cell) => {
+    if (!isDiggable(cell)) return;
+    const x = (i + 0.5) * CELL;
+    const y = (j + 0.5) * CELL;
+    const mdx = x - body.x;
+    const mdy = y - body.y;
+    const mdist = Math.hypot(mdx, mdy);
+    if (mdist < MINER_RADIUS - CELL * 0.15) return;
+    if (mdist > range + tunnelR) return;
+    const dx = x - ox;
+    const dy = y - oy;
+    const along = dx * fx + dy * fy;
+    if (along < -CELL * 1.5) return;
+    const perp = dx * px + dy * py;
+    if (Math.abs(perp) > tunnelR + CELL) return;
+    if (mdist > 1e-6) {
+      const dot = (mdx * fx + mdy * fy) / mdist;
+      if (dot < Math.cos(halfAngle)) return;
+    }
+    candidates.push({ i, j, cell });
+  });
+
+  if (candidates.length === 0) return [];
+
+  const open = new Set<number>();
+  const seedR = MINER_RADIUS + CELL * 2;
+  world.forCellsInRect(body.x - seedR, body.y - seedR, body.x + seedR, body.y + seedR, (i, j, cell) => {
+    if (cell === Cell.Bedrock) return;
+    const x = (i + 0.5) * CELL;
+    const y = (j + 0.5) * CELL;
+    const d = Math.hypot(x - body.x, y - body.y);
+    if (d > seedR) return;
+    if (d <= MINER_RADIUS + CELL * 0.25 || cell === Cell.Empty) {
+      open.add(cellKey(i, j));
+    }
+  });
+  open.add(cellKey(Math.floor(body.x / CELL), Math.floor(body.y / CELL)));
+
+  return candidates.filter((c) => {
+    return (
+      open.has(cellKey(c.i - 1, c.j)) ||
+      open.has(cellKey(c.i + 1, c.j)) ||
+      open.has(cellKey(c.i, c.j - 1)) ||
+      open.has(cellKey(c.i, c.j + 1))
+    );
+  });
 }

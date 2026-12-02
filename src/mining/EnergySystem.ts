@@ -7,6 +7,8 @@ export class EnergySystem {
   score = 0;
   /** Time spent at zero energy, used for the game-over grace window. */
   depletedTime = 0;
+  /** Extra scale applied to dig costs (resonance). */
+  costScale = 1;
 
   constructor(max = ENERGY_MAX, start?: number) {
     this.max = max;
@@ -28,14 +30,14 @@ export class EnergySystem {
 
   /** Pay for a diggable cell. Returns false if there is not enough energy. */
   tryDigCell(cell: number): boolean {
-    const cost = digCost(cell);
+    const cost = digCost(cell) * this.costScale;
     if (cost <= 0) return false;
     return this.spend(cost).paid;
   }
 
-  collectOre(cell: number): { energy: number; score: number } {
+  collectOre(cell: number, scoreMult = 1): { energy: number; score: number } {
     const energy = oreEnergy(cell);
-    const score = oreScore(cell);
+    const score = Math.round(oreScore(cell) * scoreMult);
     this.energy = Math.min(this.max, this.energy + energy);
     this.score += score;
     if (this.energy > 0) this.depletedTime = 0;
@@ -59,5 +61,6 @@ export class EnergySystem {
     this.energy = this.max;
     this.score = 0;
     this.depletedTime = 0;
+    this.costScale = 1;
   }
 }

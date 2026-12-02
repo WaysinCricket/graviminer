@@ -3,11 +3,13 @@ import {
   CONTACT_ITERATIONS,
   CONTACT_SLOP,
   CORRECTION_PERCENT,
+  ICE_FRICTION,
   MINER_FRICTION,
   MINER_RESTITUTION,
   WORLD_WIDTH,
 } from "../game/constants";
 import { isBlocking } from "../terrain/blocking";
+import { isIce } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { MinerBody } from "./MinerBody";
 import { ContourCache } from "./contourCache";
@@ -126,7 +128,13 @@ function escapeIfBuried(body: MinerBody, world: TerrainWorld): void {
   body.vy += (dy / len) * 20;
 }
 
-function resolveContact(body: MinerBody, c: Contact): void {
+export function frictionAtContact(world: TerrainWorld, c: Contact): number {
+  const i = Math.floor((c.px - c.nx * 1.2) / CELL);
+  const j = Math.floor((c.py - c.ny * 1.2) / CELL);
+  return isIce(world.getCell(i, j)) ? ICE_FRICTION : MINER_FRICTION;
+}
+
+function resolveContact(body: MinerBody, c: Contact, friction: number): void {
   const { nx, ny } = c;
   const correction = Math.max(c.pen - CONTACT_SLOP, 0) * CORRECTION_PERCENT;
   body.x += nx * correction;
@@ -155,7 +163,7 @@ function resolveContact(body: MinerBody, c: Contact): void {
       const rCrossT = ry * tx - rx * ty;
       const invT = body.invMass + rCrossT * rCrossT * body.invInertia;
       let jt = -vt / (invT || 1);
-      const maxF = Math.abs(jn) * MINER_FRICTION;
+      const maxF = Math.abs(jn) * friction;
       if (jt > maxF) jt = maxF;
       else if (jt < -maxF) jt = -maxF;
       body.applyImpulse(jt * tx, jt * ty, px, py);
@@ -203,6 +211,7 @@ export function collideMiner(
   const contacts: Contact[] = [];
   let lastCount = 0;
   body.grounded = false;
+  let icy = false;
 
   for (let iter = 0; iter < CONTACT_ITERATIONS; iter++) {
     const pad = body.radius + CELL * 2;
@@ -215,7 +224,9 @@ export function collideMiner(
     let gny = 0;
     for (let i = 0; i < count; i++) {
       const c = contacts[i]!;
-      resolveContact(body, c);
+      const friction = frictionAtContact(world, c);
+      if (friction <= ICE_FRICTION + 1e-6) icy = true;
+      resolveContact(body, c, friction);
       if (c.ny < -0.2) body.grounded = true;
       gnx += c.nx;
       gny += c.ny;
@@ -236,7 +247,8 @@ export function collideMiner(
     }
   }
 
-  if (body.grounded) {
+  (body as MinerBody & { icy?: boolean }).icy = icy;
+  if (body.grounded && !icy) {
     const speed = Math.hypot(body.vx, body.vy);
     if (speed < 10 && Math.abs(body.omega) < 0.6) {
       body.vx *= 0.5;
@@ -247,6 +259,13 @@ export function collideMiner(
       body.vx = 0;
       body.vy = 0;
       body.omega = 0;
+    }
+  } else if (body.grounded && icy) {
+    // Ice should stay slippery: only a very light settle, no hard snap to rest.
+    const speed = Math.hypot(body.vx, body.vy);
+    if (speed < 1.2 && Math.abs(body.omega) < 0.08) {
+      body.vx *= 0.9;
+      body.vy *= 0.9;
     }
   }
 
@@ -271,4 +290,78 @@ export function stepMiner(
 ): Contact[] {
   body.integrate(dt, gravity);
   return collideMiner(body, world, dt);
+}
+
+/** Separate and bounce two circle bodies. Used for charges, loose rock, and the miner. */
+export function resolveCircleCircle(
+  a: MinerBody,
+  b: MinerBody,
+  restitution = 0.12,
+  friction = 0.25,
+): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const minDist = a.radius + b.radius;
+  const dist2 = dx * dx + dy * dy;
+  if (dist2 > minDist * minDist || dist2 < 1e-10) return false;
+  const dist = Math.sqrt(dist2);
+  const nx = dx / dist;
+  const ny = dy / dist;
+  const pen = minDist - dist;
+  const inv = a.invMass + b.invMass || 1;
+  const corr = (pen * CORRECTION_PERCENT) / inv;
+  a.x -= nx * corr * a.invMass;
+  a.y -= ny * corr * a.invMass;
+  b.x += nx * corr * b.invMass;
+  b.y += ny * corr * b.invMass;
+
+  const rvx = b.vx - a.vx;
+  const rvy = b.vy - a.vy;
+  const vn = rvx * nx + rvy * ny;
+  if (vn < 0) {
+    const jn = (-(1 + restitution) * vn) / inv;
+    a.vx -= jn * nx * a.invMass;
+    a.vy -= jn * ny * a.invMass;
+    b.vx += jn * nx * b.invMass;
+    b.vy += jn * ny * b.invMass;
+    let tx = rvx - vn * nx;
+    let ty = rvy - vn * ny;
+    const tlen = Math.hypot(tx, ty);
+    if (tlen > 1e-6) {
+      tx /= tlen;
+      ty /= tlen;
+      const vt = rvx * tx + rvy * ty;
+      let jt = -vt / inv;
+      const maxF = Math.abs(jn) * friction;
+      if (jt > maxF) jt = maxF;
+      else if (jt < -maxF) jt = -maxF;
+      a.vx -= jt * tx * a.invMass;
+      a.vy -= jt * ty * a.invMass;
+      b.vx += jt * tx * b.invMass;
+      b.vy += jt * ty * b.invMass;
+    }
+  }
+  return true;
+}
+
+export function applyRadialImpulse(
+  body: MinerBody,
+  ox: number,
+  oy: number,
+  radius: number,
+  impulse: number,
+): number {
+  const dx = body.x - ox;
+  const dy = body.y - oy;
+  const dist = Math.hypot(dx, dy);
+  const reach = radius + body.radius;
+  if (dist > reach || dist < 1e-6) return 0;
+  const falloff = 1 - dist / reach;
+  const mag = impulse * falloff;
+  const nx = dx / dist;
+  const ny = dy / dist;
+  body.vx += nx * mag * body.invMass;
+  body.vy += ny * mag * body.invMass;
+  body.omega += (nx * 0.15 - ny * 0.1) * mag * body.invInertia;
+  return mag;
 }

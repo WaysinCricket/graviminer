@@ -6,7 +6,7 @@ A portrait casual physics mining game. You only dig. The miner is a rigid body �
 
 Live site (current `main`): **https://WaysinCricket.github.io/graviminer/**
 
-v0.4 is a visual / UI upgrade on top of v0.3. Work lives on the `v0.4-visual` branch and is meant to land via a PR onto `main`, leaving `main` as the rollback. See [REPORT-v0.4.md](REPORT-v0.4.md). v0.3 notes are in [REPORT-v0.3.md](REPORT-v0.3.md); v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
+v0.6 gameplay (resonance combos, explosive ore, ice/mud theme bands, daily vein + settlement replay, capped loose rocks) is an incremental update on top of v0.5. Work lives on the local `v0.6-gameplay` branch, stacked on `v0.5-low-gravity`. See [REPORT-v0.6.md](REPORT-v0.6.md). v0.5 notes are in [REPORT-v0.5.md](REPORT-v0.5.md); v0.4 notes are in [REPORT-v0.4.md](REPORT-v0.4.md); v0.3 notes are in [REPORT-v0.3.md](REPORT-v0.3.md); v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
 
 ---
 
@@ -37,8 +37,11 @@ npm run preview
 - **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — search from the miner body edge near-to-far in that facing-bound direction and carve a continuous tunnel. Hold; they are not a direct move / jump / rotate.
 - You still cannot steer, jump, or rotate the miner directly. Dig under it, beside it, or — if it has rolled inverted — above it.
 - Touching ore with the body scores points and restores energy. Digging does not collect ore.
-- Energy is spent by digging. Dig rate is time-budgeted so 30 FPS and 60 FPS carve at the same speed. When energy hits zero you have a short grace window to roll onto ore; if you cannot, the run ends.
+- Energy is spent by digging. Dig rate is time-budgeted so 30 FPS and 60 FPS carve at the same speed. A run starts with a full 200 energy tank. When energy hits zero you have a 4 second grace window to roll onto ore; if you cannot, the run ends as **ENERGY_DEPLETED**.
+- If the miner is confirmed stuck — still, supported, and unable to make a legal dig with any of the three buttons or a swipe (including leftover energy that cannot pay for a reachable cell) — a 3 second countdown ends the run as **TRAPPED**. After 8 seconds of attempts with no real progress, an in-run prompt offers to end the run. The pause menu also has **结束本局**, which settles as **ABANDONED**. Pause, backgrounding, free fall, a normal rest, and a miner who can still dig are not treated as a trap.
 - **Pause** (top-right, enlarged for thumbs) or `Esc` / `P`. Switching to the background auto-pauses a run and does not catch up that time on return; you resume from the pause screen. `Enter` starts or restarts from the title and game-over screens. `R` restarts from pause or game over.
+- **每日矿脉** on the title screen starts a run with a seed fixed to today's local calendar date, so the map repeats for everyone playing that day. Settlement records a local daily best in `localStorage` only (no server, no WeChat). The game-over card also shows depth, highest resonance, the biggest collapse or blast, and a ~3 second best-moment replay drawn from recorded miner pose and dig inputs — not a video.
+- Adjacent same-type ore builds a resonance stack (up to 5). Higher layers score more and cheapen digging until a ~1.5 s gap or a dig into a different material. Occasional explosive ore lights a 2 s fuse, then carves a large circle and can launch the miner or chain nearby charges. Every 300–500 m a theme band appears (this version: ice crystal or soft mud only). Some darker, cracked rock can fall if you dig away its support, capped so only small pieces are simulated.
 
 ### Quality and extras
 
@@ -47,7 +50,7 @@ npm run preview
 - Optional profiler HUD: presentation FPS (rAF intervals), present/CPU/physics/render/map-gen times, chunk count, contour rebuilds, world and UI DPR.
 - Optional procedural SFX (bundled, no paid samples) and a separate vibration toggle.
 
-High score, quality, profiler, SFX, haptics, and debug prefs are stored in `localStorage`.
+High score, daily-vein local leaderboard, quality, profiler, SFX, haptics, and debug prefs are stored in `localStorage`.
 
 ## Architecture
 

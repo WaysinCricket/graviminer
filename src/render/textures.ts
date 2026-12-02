@@ -1,7 +1,7 @@
 import { CHUNK_CELLS } from "../game/constants";
 import { isOreExposedAt } from "../terrain/blocking";
 import { hash2 } from "../terrain/noise";
-import { Cell, isOre, isSolid, materialPaint } from "../terrain/materials";
+import { Cell, isExplosiveOre, isLoose, isOre, isSolid, materialPaint } from "../terrain/materials";
 import type { Chunk, TerrainWorld } from "../terrain/TerrainWorld";
 import { createSurface, pixelsPerCell, visualGeneration } from "./context";
 
@@ -98,7 +98,7 @@ export function getChunkCanvas(
         continue;
       }
       paintCell(ctx, world, cell, ox + lx, oy + ly, lx * ppc, ly * ppc, ppc);
-      if (isOre(cell)) {
+      if (isOre(cell) || isExplosiveOre(cell)) {
         paintBakedGem(ctx, cell, lx * ppc, ly * ppc, ppc);
       }
     }
@@ -225,6 +225,24 @@ function paintCell(
     ctx.fill();
   }
   ctx.restore();
+
+  if (isLoose(cell)) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(40, 42, 46, 0.38)";
+    ctx.lineWidth = Math.max(0.6, ppc * 0.08);
+    ctx.lineCap = "round";
+    const a = hash2(i, j, 91);
+    const b = hash2(i, j, 93);
+    ctx.beginPath();
+    ctx.moveTo(x + ppc * (0.15 + a * 0.2), y + ppc * 0.2);
+    ctx.lineTo(x + ppc * (0.45 + b * 0.2), y + ppc * 0.85);
+    if (b > 0.4) {
+      ctx.moveTo(x + ppc * 0.7, y + ppc * (0.25 + a * 0.2));
+      ctx.lineTo(x + ppc * 0.35, y + ppc * (0.55 + b * 0.2));
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 function roundedRectPath(
@@ -298,6 +316,8 @@ function crystalPath(
     ctx.lineTo(r * 0.85, 0);
     ctx.lineTo(0, r);
     ctx.lineTo(-r * 0.85, 0);
+  } else if (cell === Cell.OreExplosive) {
+    ctx.arc(0, 0, r * 0.9, 0, Math.PI * 2);
   } else {
     ctx.moveTo(0, -r);
     ctx.lineTo(r * 0.75, r * 0.2);
