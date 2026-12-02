@@ -2,6 +2,7 @@ import { VIEW_HEIGHT, VIEW_HEIGHT_MAX, VIEW_HEIGHT_MIN, VIEW_WIDTH } from "../ga
 import type { Phase } from "../game/GameState";
 import type { QualityId } from "../game/quality";
 import type { SafeArea } from "../platform/types";
+import { Space } from "./tokens";
 
 export interface ViewLayout {
   scale: number;
@@ -74,17 +75,19 @@ export interface ScreenLayout {
   credits?: TextSlot;
   studio?: TextSlot;
   hud?: HudLayout;
+  score?: TextSlot;
+  depth?: TextSlot;
 }
 
-const PAD = 16;
-const GAP = 12;
+const PAD = Space.lg;
+const GAP = Space.md;
 const COL_W = 248;
 const PRIMARY_H = 56;
 const SECONDARY_H = 48;
 const TOGGLE_H = 44;
 const DIG_H = 84;
 const PAUSE_SIZE = 44;
-const HUD_H = 52;
+const HUD_H = 56;
 
 export const LABELS = {
   play: "开始游戏",
@@ -146,7 +149,7 @@ export function computeLayout(
   };
 }
 
-export function contentBox(viewHeight: number, safeView: SafeArea, pad = PAD): LayoutBox {
+export function contentBox(viewHeight: number, safeView: SafeArea, pad: number = PAD): LayoutBox {
   return {
     x: pad + safeView.left,
     y: pad + safeView.top,
@@ -262,10 +265,6 @@ export function layoutDigButtons(viewHeight: number, safeView: SafeArea): UiButt
   );
 }
 
-function onOff(label: string, on: boolean): string {
-  return on ? `${label}  开` : `${label}  关`;
-}
-
 export interface LayoutFlags {
   quality: QualityId;
   sfxOn: boolean;
@@ -303,24 +302,24 @@ function layoutTitle(content: LayoutBox, _viewHeight: number): ScreenLayout {
     { id: "play", label: LABELS.play, h: PRIMARY_H },
     { id: "settings", label: LABELS.settings, h: SECONDARY_H },
   ]);
-  const top = content.y;
-  const bottom = buttons[0] ? buttons[0].y - 20 : content.y + content.h * 0.5;
-  const mid = top + Math.max(40, (bottom - top) * 0.45);
+  const bottom = buttons[0] ? buttons[0].y - 24 : content.y + content.h * 0.5;
   const cx = VIEW_WIDTH / 2;
+  // Display type is ~50px; keep the kicker clearly above the wordmark.
+  const titleY = content.y + 96;
   const creditY = content.y + content.h - 8;
   return {
     content,
     buttons,
-    tagline: { x: cx, y: mid - 36, align: "center" },
-    title: { x: cx, y: mid + 8, align: "center" },
-    subtitle: { x: cx, y: mid + 44, align: "center" },
-    highScore: { x: cx, y: Math.min(mid + 88, bottom - 8), align: "center" },
+    tagline: { x: cx, y: titleY - 58, align: "center" },
+    title: { x: cx, y: titleY, align: "center" },
+    subtitle: { x: cx, y: titleY + 36, align: "center" },
+    highScore: { x: cx, y: Math.min(titleY + 70, bottom - 8), align: "center" },
     credits: { x: cx, y: creditY - 14, align: "center" },
     studio: { x: cx, y: creditY, align: "center" },
   };
 }
 
-function layoutSettings(content: LayoutBox, flags: LayoutFlags): ScreenLayout {
+function layoutSettings(content: LayoutBox, _flags: LayoutFlags): ScreenLayout {
   const qualityY = content.y + 88;
   const quality = rowAt(
     content,
@@ -335,10 +334,10 @@ function layoutSettings(content: LayoutBox, flags: LayoutFlags): ScreenLayout {
   );
   const width = colWidth(content);
   const restSpecs: { id: UiButtonId; label: string; h: number }[] = [
-    { id: "sfx-toggle", label: onOff(LABELS.sfx, flags.sfxOn), h: TOGGLE_H },
-    { id: "haptics-toggle", label: onOff(LABELS.haptics, flags.hapticsOn), h: TOGGLE_H },
-    { id: "perf-toggle", label: onOff(LABELS.perf, flags.showPerf), h: TOGGLE_H },
-    { id: "debug-toggle", label: onOff(LABELS.debug, flags.debugCollision), h: TOGGLE_H },
+    { id: "sfx-toggle", label: LABELS.sfx, h: TOGGLE_H },
+    { id: "haptics-toggle", label: LABELS.haptics, h: TOGGLE_H },
+    { id: "perf-toggle", label: LABELS.perf, h: TOGGLE_H },
+    { id: "debug-toggle", label: LABELS.debug, h: TOGGLE_H },
     { id: "settings-back", label: LABELS.back, h: SECONDARY_H },
   ];
   const rest: UiButton[] = [];
@@ -373,12 +372,15 @@ function layoutPaused(content: LayoutBox, _viewHeight: number): ScreenLayout {
 function layoutGameOver(content: LayoutBox, _viewHeight: number): ScreenLayout {
   const buttons = columnFromBottom(content, [{ id: "again", label: LABELS.again, h: PRIMARY_H }]);
   const cx = VIEW_WIDTH / 2;
+  const titleY = content.y + 48;
   return {
     content,
     buttons,
-    title: { x: cx, y: content.y + 36, align: "center" },
-    subtitle: { x: cx, y: content.y + 72, align: "center" },
-    highScore: { x: cx, y: content.y + 160, align: "center" },
+    title: { x: cx, y: titleY, align: "center" },
+    subtitle: { x: cx, y: titleY + 36, align: "center" },
+    score: { x: cx - 70, y: titleY + 110, align: "center" },
+    depth: { x: cx + 70, y: titleY + 110, align: "center" },
+    highScore: { x: cx, y: titleY + 170, align: "center" },
     credits: { x: cx, y: (buttons[0]?.y ?? content.y + content.h) - 24, align: "center" },
   };
 }
@@ -399,16 +401,17 @@ function layoutPlaying(content: LayoutBox, viewHeight: number, safeView: SafeAre
     w: content.w - PAUSE_SIZE - 8,
     h: HUD_H,
   };
-  const energy: LayoutBox = { x: hudBox.x, y: hudBox.y + 16, w: Math.min(150, hudBox.w * 0.42), h: 12 };
-  const textX = energy.x + energy.w + 12;
+  const energy: LayoutBox = { x: hudBox.x + 12, y: hudBox.y + 22, w: Math.min(132, hudBox.w * 0.38), h: 10 };
+  const textX = energy.x + energy.w + 16;
+  const col = Math.max(56, (hudBox.x + hudBox.w - textX) / 2);
   return {
     content,
     buttons: [pause, ...digs],
     hud: {
       box: hudBox,
       energy,
-      depth: { x: textX, y: hudBox.y + 16, align: "left" },
-      score: { x: textX, y: hudBox.y + 36, align: "left" },
+      depth: { x: textX, y: hudBox.y + 28, align: "left" },
+      score: { x: textX + col, y: hudBox.y + 28, align: "left" },
     },
   };
 }

@@ -1,4 +1,5 @@
 import type { MinerBody } from "../physics/MinerBody";
+import { Color } from "../ui/tokens";
 import { createSurface } from "./context";
 
 const SPRITE = 128;
@@ -15,86 +16,82 @@ function paintMinerSheet(lampOn: boolean): OffscreenCanvas | HTMLCanvasElement |
   const { canvas, ctx } = surf;
   const r = 46;
   ctx.translate(SPRITE / 2, SPRITE / 2);
-  // Local +y is facing (helmet / lamp).
+  // Local +y is facing (helmet / lamp). Flat geometric character, no gradients.
 
-  ctx.fillStyle = "rgba(0,0,0,0.28)";
-  ctx.beginPath();
-  ctx.ellipse(0, r * 0.15, r * 0.95, r * 0.85, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.2, 2, 0, 0, r);
-  bodyGrad.addColorStop(0, "#f3d2a8");
-  bodyGrad.addColorStop(1, "#c48958");
-  ctx.fillStyle = bodyGrad;
+  // Body
+  ctx.fillStyle = Color.minerBody;
   ctx.beginPath();
   ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "#6a3d22";
-  ctx.lineWidth = 3;
-  ctx.stroke();
 
-  ctx.fillStyle = "#3a6ea5";
+  // Lower shade as a hard, flat split — reads as volume without a drop shadow.
+  ctx.save();
   ctx.beginPath();
-  ctx.arc(0, r * 0.35, r * 0.78, 0.15, Math.PI - 0.15);
+  ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = Color.minerShade;
+  ctx.fillRect(-r, r * 0.08, r * 2, r);
+  ctx.restore();
+
+  // Overalls
+  ctx.fillStyle = Color.minerSuit;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.92, 0.22, Math.PI - 0.22);
+  ctx.lineTo(-r * 0.22, -r * 0.05);
+  ctx.lineTo(r * 0.22, -r * 0.05);
+  ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = "#2a4e78";
-  ctx.fillRect(-r * 0.22, -r * 0.15, r * 0.44, r * 0.7);
+  ctx.fillStyle = Color.minerSuitDark;
+  ctx.fillRect(-r * 0.16, -r * 0.08, r * 0.32, r * 0.7);
 
-  ctx.fillStyle = "#f0c94a";
+  // Helmet cap
+  ctx.fillStyle = Color.minerHelm;
   ctx.beginPath();
-  ctx.ellipse(0, r * 0.42, r * 0.78, r * 0.48, 0, Math.PI, 0, true);
+  ctx.ellipse(0, r * 0.42, r * 0.78, r * 0.5, 0, Math.PI, 0, true);
   ctx.fill();
-  ctx.strokeStyle = "#8a6a12";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = "#d4a62a";
-  ctx.fillRect(-r * 0.78, r * 0.28, r * 1.56, r * 0.18);
+  ctx.fillStyle = Color.minerHelmBand;
+  ctx.fillRect(-r * 0.78, r * 0.28, r * 1.56, r * 0.14);
 
-  // Facing chevron on the helmet so orientation is obvious at a glance.
-  ctx.fillStyle = "#3a2a08";
+  // Facing chevron so orientation is obvious at a glance.
+  ctx.fillStyle = Color.ink;
   ctx.beginPath();
-  ctx.moveTo(0, r * 0.95);
-  ctx.lineTo(r * 0.28, r * 0.48);
-  ctx.lineTo(-r * 0.28, r * 0.48);
+  ctx.moveTo(0, r * 0.92);
+  ctx.lineTo(r * 0.22, r * 0.5);
+  ctx.lineTo(-r * 0.22, r * 0.5);
   ctx.closePath();
   ctx.fill();
 
-  ctx.fillStyle = lampOn ? "#fff4c2" : "#c8b888";
+  // Lamp
+  ctx.fillStyle = lampOn ? Color.lamp : Color.lampOff;
   ctx.beginPath();
-  ctx.arc(0, r * 0.78, r * 0.22, 0, Math.PI * 2);
+  ctx.arc(0, r * 0.78, r * 0.2, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "#6a5a20";
-  ctx.lineWidth = 2;
-  ctx.stroke();
   if (lampOn) {
-    ctx.fillStyle = "rgba(255, 240, 160, 0.7)";
+    ctx.fillStyle = "rgba(255, 246, 208, 0.55)";
     ctx.beginPath();
-    ctx.arc(0, r * 0.78, r * 0.36, 0, Math.PI * 2);
+    ctx.arc(0, r * 0.78, r * 0.32, 0, Math.PI * 2);
     ctx.fill();
   }
 
-  ctx.fillStyle = "#2a1a12";
+  // Face
+  ctx.fillStyle = Color.minerEye;
   ctx.beginPath();
-  ctx.ellipse(-r * 0.22, r * 0.08, r * 0.1, r * 0.13, 0, 0, Math.PI * 2);
-  ctx.ellipse(r * 0.22, r * 0.08, r * 0.1, r * 0.13, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#fff";
-  ctx.beginPath();
-  ctx.arc(-r * 0.18, r * 0.03, r * 0.04, 0, Math.PI * 2);
-  ctx.arc(r * 0.26, r * 0.03, r * 0.04, 0, Math.PI * 2);
+  ctx.arc(-r * 0.22, r * 0.04, r * 0.09, 0, Math.PI * 2);
+  ctx.arc(r * 0.22, r * 0.04, r * 0.09, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = "#8a4a32";
-  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = Color.minerSmile;
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = "round";
   ctx.beginPath();
-  ctx.arc(0, r * 0.16, r * 0.18, 0.2, Math.PI - 0.2);
+  ctx.arc(0, r * 0.12, r * 0.16, 0.25, Math.PI - 0.25);
   ctx.stroke();
 
   minerSheets.set(key, canvas);
   return canvas;
 }
 
-/** Procedural cartoony miner — cached high-res sprite, rotated in world space. */
+/** Cached geometric miner sprite, rotated in world space. Same physics body. */
 export function drawMiner(
   ctx: CanvasRenderingContext2D,
   body: MinerBody,
@@ -112,11 +109,11 @@ export function drawMiner(
     ctx.drawImage(sheet, -size / 2, -size / 2, size, size);
   } else {
     // Headless fallback: simple facing chevron so tests never need a canvas.
-    ctx.fillStyle = "#e6b35a";
+    ctx.fillStyle = Color.minerBody;
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#fff4c2";
+    ctx.fillStyle = Color.minerHelm;
     ctx.beginPath();
     ctx.moveTo(0, r * 1.05);
     ctx.lineTo(r * 0.4, r * 0.2);
@@ -147,25 +144,23 @@ export function drawDigSector(
   }
   ctx.closePath();
   if (blocked) {
-    ctx.fillStyle = "rgba(180, 50, 40, 0.14)";
-    ctx.strokeStyle = "rgba(220, 90, 70, 0.7)";
+    ctx.fillStyle = Color.sectorBlocked;
+    ctx.strokeStyle = Color.sectorStrokeBlocked;
   } else if (active) {
-    ctx.fillStyle = "rgba(255, 220, 90, 0.16)";
-    ctx.strokeStyle = "rgba(255, 230, 120, 0.9)";
+    ctx.fillStyle = Color.sectorActive;
+    ctx.strokeStyle = Color.sectorStrokeActive;
   } else {
-    ctx.fillStyle = "rgba(255, 230, 140, 0.08)";
-    ctx.strokeStyle = "rgba(255, 236, 160, 0.45)";
+    ctx.fillStyle = Color.sectorFill;
+    ctx.strokeStyle = Color.sectorStroke;
   }
   ctx.fill();
-  ctx.lineWidth = 1.6;
-  ctx.setLineDash(active ? [] : [5, 4]);
+  ctx.lineWidth = 1.4;
   ctx.stroke();
-  ctx.setLineDash([]);
 
   ctx.beginPath();
   ctx.moveTo(body.x, body.y);
   ctx.lineTo(body.x + body.facingX * range, body.y + body.facingY * range);
-  ctx.strokeStyle = blocked ? "rgba(220, 90, 70, 0.35)" : "rgba(255, 240, 180, 0.35)";
+  ctx.strokeStyle = blocked ? "rgba(212, 106, 90, 0.28)" : "rgba(255, 244, 220, 0.22)";
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.restore();
@@ -179,22 +174,12 @@ export function drawReticle(
 ): void {
   ctx.save();
   ctx.translate(x, y);
-  ctx.strokeStyle = blocked ? "rgba(220, 90, 70, 0.95)" : "rgba(255, 236, 140, 0.95)";
-  ctx.fillStyle = blocked ? "rgba(220, 90, 70, 0.2)" : "rgba(255, 236, 140, 0.2)";
+  ctx.strokeStyle = blocked ? Color.reticleBlocked : Color.reticle;
+  ctx.fillStyle = blocked ? "rgba(212, 106, 90, 0.18)" : "rgba(255, 244, 220, 0.18)";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(0, 0, 8, 0, Math.PI * 2);
+  ctx.arc(0, 0, 7, 0, Math.PI * 2);
   ctx.fill();
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.moveTo(-12, 0);
-  ctx.lineTo(-5, 0);
-  ctx.moveTo(5, 0);
-  ctx.lineTo(12, 0);
-  ctx.moveTo(0, -12);
-  ctx.lineTo(0, -5);
-  ctx.moveTo(0, 5);
-  ctx.lineTo(0, 12);
   ctx.stroke();
   ctx.restore();
 }

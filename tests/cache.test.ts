@@ -108,6 +108,8 @@ function fakeCtx() {
     fill() {},
     closePath() {},
     arc() {},
+    arcTo() {},
+    ellipse() {},
     translate() {},
     save() {},
     restore() {},

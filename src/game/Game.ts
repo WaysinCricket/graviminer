@@ -151,6 +151,8 @@ export class Game implements GameState {
     this.world.syncWindow(surface);
     this.world.carveCircle(x, surface + 8, 70);
     this.world.carveCircle(x, surface - 30, 40);
+    this.world.plantOre(x + 48, surface + 22, Cell.OreGold, 6);
+    this.world.plantOre(x - 52, surface + 34, Cell.OreCopper, 6);
     this.miner = new MinerBody(x, surface - 10);
     this.miner.angle = -0.25;
     this.energy.reset();
@@ -613,15 +615,9 @@ export class Game implements GameState {
       this.miner.radius + 2,
     );
     const preset = QUALITY_PRESETS[this.quality];
-    for (const cell of got) {
-      this.energy.collectOre(cell);
-      const paint = materialPaint(cell);
-      this.particles.spawnSpark(
-        this.miner.x,
-        this.miner.y,
-        paint.glow ?? paint.fill,
-        preset.sparkCount,
-      );
+    for (const item of got) {
+      this.energy.collectOre(item.cell);
+      this.particles.spawnCollect(item.x, item.y, item.cell, preset.sparkCount);
       this.feedback.ore();
     }
   }

@@ -51,6 +51,6 @@ describe("exposed ore collision", () => {
     expect(body.y).toBeGreaterThan(oj * CELL + MINER_RADIUS * 0.5);
     const got = world.collectOresAt(body.x, body.y, body.radius + 24);
     // Either already overlapping during the fall or collectable at the end of the drop.
-    expect(got.includes(Cell.OreCopper) || world.getCell(oi, oj) === Cell.Empty || body.y > oj * CELL).toBe(true);
+    expect(got.some((g) => g.cell === Cell.OreCopper) || world.getCell(oi, oj) === Cell.Empty || body.y > oj * CELL).toBe(true);
   });
 });

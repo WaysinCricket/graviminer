@@ -6,7 +6,7 @@
  *
  * Usage:
  *   npx puppeteer-core is required (dev-only, not a runtime game dependency).
- *   node scripts/bench-browser.mjs --url http://127.0.0.1:4173 --out /workspace/graviminer-v0.3-screenshots
+ *   node scripts/bench-browser.mjs --url http://127.0.0.1:4173 --out /workspace/graviminer-v0.4-screenshots
  */
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -20,7 +20,7 @@ function arg(name, fallback) {
 }
 
 const url = arg("url", "http://127.0.0.1:4173/");
-const outDir = resolve(arg("out", "/workspace/graviminer-v0.3-screenshots"));
+const outDir = resolve(arg("out", "/workspace/graviminer-v0.4-screenshots"));
 const chrome = arg("chrome", "/usr/bin/google-chrome");
 const width = Number(arg("width", "390"));
 const height = Number(arg("height", "844"));
@@ -36,7 +36,7 @@ async function loadPuppeteer() {
       "puppeteer-core is not installed. From /workspace/graviminer run:\n" +
         "  npm install --no-save puppeteer-core\n" +
         "  npx vite preview --host 127.0.0.1 --port 4173\n" +
-        "  node scripts/bench-browser.mjs --url http://127.0.0.1:4173 --out /workspace/graviminer-v0.3-screenshots",
+        "  node scripts/bench-browser.mjs --url http://127.0.0.1:4173 --out /workspace/graviminer-v0.4-screenshots",
     );
     process.exit(2);
   }
@@ -132,13 +132,31 @@ await new Promise((r) => setTimeout(r, 200));
 await page.screenshot({ path: `${outDir}/04-digging.png`, type: "png" });
 await page.evaluate(() => window.__GRAVIMINER_BENCH__.release());
 
+await page.evaluate(() => {
+  const g = window.__GRAVIMINER_BENCH__.game;
+  g.particles.spawnCollect(g.miner.x + 16, g.miner.y - 10, 12, 6);
+});
+await new Promise((r) => setTimeout(r, 70));
+await page.screenshot({ path: `${outDir}/05-collect.png`, type: "png" });
+
 await page.evaluate(() => window.__GRAVIMINER_BENCH__.game.toggleDebug());
 await new Promise((r) => setTimeout(r, 200));
-await page.screenshot({ path: `${outDir}/05-debug-collision.png`, type: "png" });
+await page.screenshot({ path: `${outDir}/06-debug-collision.png`, type: "png" });
+await page.evaluate(() => window.__GRAVIMINER_BENCH__.game.toggleDebug());
 
 await page.evaluate(() => window.__GRAVIMINER_BENCH__.game.pause());
 await new Promise((r) => setTimeout(r, 80));
-await page.screenshot({ path: `${outDir}/06-paused.png`, type: "png" });
+await page.screenshot({ path: `${outDir}/07-paused.png`, type: "png" });
+
+await page.evaluate(() => {
+  const g = window.__GRAVIMINER_BENCH__.game;
+  if (g.phase === "paused") g.resume();
+  g.energy.energy = 0;
+  g.energy.depletedTime = 10;
+  g.tick(0.05);
+});
+await new Promise((r) => setTimeout(r, 80));
+await page.screenshot({ path: `${outDir}/08-gameover.png`, type: "png" });
 
 const raw = await page.evaluate(() => {
   const frames = window.__GM_FRAMES.slice();
@@ -196,15 +214,17 @@ const report = {
     "02-settings.png",
     "03-playing.png",
     "04-digging.png",
-    "05-debug-collision.png",
-    "06-paused.png",
+    "05-collect.png",
+    "06-debug-collision.png",
+    "07-paused.png",
+    "08-gameover.png",
   ],
   consoleLog,
 };
 
-const jsonPath = `${outDir}/bench-results.json`;
+const jsonPath = `${outDir}/bench-results.json`; // v0.4
 writeFileSync(jsonPath, JSON.stringify(report, null, 2));
-const md = `# GRAVIMINER v0.3 browser measurements
+const md = `# GRAVIMINER v0.4 browser measurements
 
 All numbers were measured in Google Chrome on this Linux box (headless), **not on a phone**.
 

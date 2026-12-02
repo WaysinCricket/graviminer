@@ -5,10 +5,6 @@ import { Cell, isOre, isSolid, materialPaint } from "../terrain/materials";
 import type { Chunk, TerrainWorld } from "../terrain/TerrainWorld";
 import { createSurface, pixelsPerCell, visualGeneration } from "./context";
 
-type AtlasKind = "soil" | "clay" | "rock" | "hard" | "bedrock";
-
-const atlas = new Map<string, OffscreenCanvas | HTMLCanvasElement>();
-
 interface ChunkPaint {
   canvas: OffscreenCanvas | HTMLCanvasElement;
   ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
@@ -40,23 +36,6 @@ function peekSolid(world: TerrainWorld, i: number, j: number): boolean {
   return isSolid(cell);
 }
 
-function kindFor(cell: number): AtlasKind | null {
-  switch (cell) {
-    case Cell.Soil:
-      return "soil";
-    case Cell.Clay:
-      return "clay";
-    case Cell.Rock:
-      return "rock";
-    case Cell.HardRock:
-      return "hard";
-    case Cell.Bedrock:
-      return "bedrock";
-    default:
-      return isOre(cell) ? "rock" : null;
-  }
-}
-
 function shade(hex: string, amount: number): string {
   const n = parseInt(hex.slice(1), 16);
   const r = Math.max(0, Math.min(255, ((n >> 16) & 255) + amount));
@@ -65,66 +44,13 @@ function shade(hex: string, amount: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-function paintAtlas(kind: AtlasKind, seed: number): OffscreenCanvas | HTMLCanvasElement | null {
-  const key = `${kind}:${seed}`;
-  const hit = atlas.get(key);
-  if (hit) return hit;
-  const size = 128;
-  const surf = createSurface(size, size);
-  if (!surf) return null;
-  const { canvas, ctx } = surf;
-  const paint =
-    kind === "soil"
-      ? materialPaint(Cell.Soil)
-      : kind === "clay"
-        ? materialPaint(Cell.Clay)
-        : kind === "rock"
-          ? materialPaint(Cell.Rock)
-          : kind === "hard"
-            ? materialPaint(Cell.HardRock)
-            : materialPaint(Cell.Bedrock);
-  ctx.fillStyle = paint.fill;
-  ctx.fillRect(0, 0, size, size);
-  for (let y = 0; y < size; y += 2) {
-    for (let x = 0; x < size; x += 2) {
-      const n = hash2(x + seed, y + seed * 3, seed);
-      if (n > 0.62) {
-        ctx.fillStyle = shade(paint.fill, 18);
-        ctx.fillRect(x, y, 2, 2);
-      } else if (n < 0.22) {
-        ctx.fillStyle = shade(paint.fill, -22);
-        ctx.fillRect(x, y, 2, 2);
-      }
-      if (n > 0.84) {
-        ctx.fillStyle = paint.speckle;
-        ctx.fillRect(x, y, 1, 1);
-      }
-    }
-  }
-  if (kind === "rock" || kind === "hard" || kind === "bedrock") {
-    ctx.strokeStyle = paint.edge;
-    ctx.lineWidth = kind === "hard" ? 1.6 : 1.1;
-    ctx.globalAlpha = 0.55;
-    for (let k = 0; k < 18; k++) {
-      const n = hash2(k, seed, 19);
-      ctx.beginPath();
-      ctx.moveTo(n * size, hash2(k, seed, 21) * size);
-      ctx.lineTo(hash2(k, seed, 23) * size, hash2(k, seed, 29) * size);
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-  }
-  atlas.set(key, canvas);
-  return canvas;
-}
-
 /**
  * Paint one chunk into a reused offscreen canvas at the current visual scale.
  * Dirty updates redraw only a padded rectangle; a new Canvas is allocated
  * only when the size or visual generation changes, or on the first paint.
  * Unexposed ore is baked in. Exposed ore is left as a socket; crystals are
  * drawn live later. Neighbor reads use peekCell so rendering never generates
- * chunks.
+ * chunks. Fills are calm flat colors — no dense random texture noise.
  */
 export function getChunkCanvas(
   world: TerrainWorld,
@@ -190,8 +116,12 @@ function paintSocket(
   y: number,
   ppc: number,
 ): void {
-  ctx.fillStyle = "rgba(10, 8, 12, 0.55)";
-  ctx.fillRect(x, y, ppc, ppc);
+  ctx.fillStyle = "rgba(28, 26, 24, 0.35)";
+  const inset = Math.max(0, ppc * 0.15);
+  ctx.beginPath();
+  const rr = Math.max(1, ppc * 0.25);
+  roundedRectPath(ctx, x + inset, y + inset, ppc - inset * 2, ppc - inset * 2, rr);
+  ctx.fill();
 }
 
 function paintBakedGem(
@@ -202,13 +132,18 @@ function paintBakedGem(
   ppc: number,
 ): void {
   const gem = getGemSprite(cell);
+  const size = ppc * 0.7;
+  const ox = x + (ppc - size) / 2;
+  const oy = y + (ppc - size) / 2;
   if (gem) {
-    ctx.drawImage(gem, x, y, ppc, ppc);
+    ctx.globalAlpha = 0.7;
+    ctx.drawImage(gem, ox, oy, size, size);
+    ctx.globalAlpha = 1;
     return;
   }
   const paint = materialPaint(cell);
   ctx.fillStyle = paint.fill;
-  ctx.fillRect(x + ppc * 0.2, y + ppc * 0.2, ppc * 0.6, ppc * 0.6);
+  ctx.fillRect(x + ppc * 0.25, y + ppc * 0.25, ppc * 0.5, ppc * 0.5);
 }
 
 function paintCell(
@@ -221,38 +156,97 @@ function paintCell(
   y: number,
   ppc: number,
 ): void {
-  const kind = kindFor(cell);
-  const tile = kind ? paintAtlas(kind, 77) : null;
-  const n = hash2(i, j, 77);
-  const sx = Math.floor(n * 96) % 96;
-  const sy = Math.floor(hash2(j, i, 91) * 96) % 96;
-  if (tile) {
-    ctx.drawImage(tile, sx, sy, ppc, ppc, x, y, ppc, ppc);
-  } else {
-    const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
-    ctx.fillStyle = paint.fill;
-    ctx.fillRect(x, y, ppc, ppc);
-  }
-  if (isOre(cell)) {
-    ctx.fillStyle = "rgba(10, 8, 12, 0.35)";
-    ctx.fillRect(x, y, ppc, ppc);
-  }
+  const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
+  // Very large, quiet patches — not a dense or 2x2 noise pattern.
+  const n = hash2(i >> 4, j >> 4, 77);
+  const amount = Math.round((n - 0.5) * 8);
+  ctx.fillStyle = shade(paint.fill, amount);
+  ctx.fillRect(x, y, ppc, ppc);
+
   const up = peekSolid(world, i, j - 1);
   const down = peekSolid(world, i, j + 1);
   const left = peekSolid(world, i - 1, j);
   const right = peekSolid(world, i + 1, j);
-  const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
-  const edge = Math.max(1, Math.round(ppc * 0.18));
-  ctx.fillStyle = paint.edge;
-  if (!up) ctx.fillRect(x, y, ppc, edge);
-  if (!down) ctx.fillRect(x, y + ppc - edge, ppc, edge);
-  if (!left) ctx.fillRect(x, y, edge, ppc);
-  if (!right) ctx.fillRect(x + ppc - edge, y, edge, ppc);
+
+  // Soft, thin contour tints on exposed edges. Not metal strokes.
+  const edge = Math.max(1, Math.round(ppc * 0.14));
+  if (!up) {
+    ctx.fillStyle = shade(paint.fill, 22);
+    ctx.fillRect(x, y, ppc, edge);
+  }
+  if (!down) {
+    ctx.fillStyle = shade(paint.fill, -18);
+    ctx.fillRect(x, y + ppc - edge, ppc, edge);
+  }
+  if (!left) {
+    ctx.fillStyle = shade(paint.fill, 10);
+    ctx.fillRect(x, y, edge, ppc);
+  }
+  if (!right) {
+    ctx.fillStyle = shade(paint.fill, -12);
+    ctx.fillRect(x + ppc - edge, y, edge, ppc);
+  }
+
+  // Round only outward corners so silhouettes feel softer. Physics is unchanged.
+  const rad = Math.max(1.2, ppc * 0.32);
+  ctx.save();
+  ctx.globalCompositeOperation = "destination-out";
+  ctx.fillStyle = "#000";
+  if (!up && !left) {
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + rad, y);
+    ctx.arc(x + rad, y + rad, rad, -Math.PI / 2, Math.PI, true);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (!up && !right) {
+    ctx.beginPath();
+    ctx.moveTo(x + ppc, y);
+    ctx.lineTo(x + ppc, y + rad);
+    ctx.arc(x + ppc - rad, y + rad, rad, 0, -Math.PI / 2, true);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (!down && !left) {
+    ctx.beginPath();
+    ctx.moveTo(x, y + ppc);
+    ctx.lineTo(x, y + ppc - rad);
+    ctx.arc(x + rad, y + ppc - rad, rad, Math.PI, Math.PI / 2, true);
+    ctx.closePath();
+    ctx.fill();
+  }
+  if (!down && !right) {
+    ctx.beginPath();
+    ctx.moveTo(x + ppc, y + ppc);
+    ctx.lineTo(x + ppc - rad, y + ppc);
+    ctx.arc(x + ppc - rad, y + ppc - rad, rad, Math.PI / 2, 0, true);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function roundedRectPath(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
 }
 
 const gemCache = new Map<number, OffscreenCanvas | HTMLCanvasElement>();
 
-/** Crisp crystal sprite for a given ore type, generated once. */
+/** Crisp geometric crystal, generated once. Flat facets, no glow canvas. */
 export function getGemSprite(cell: number): OffscreenCanvas | HTMLCanvasElement | null {
   const hit = gemCache.get(cell);
   if (hit) return hit;
@@ -261,21 +255,20 @@ export function getGemSprite(cell: number): OffscreenCanvas | HTMLCanvasElement 
   if (!surf) return null;
   const { canvas, ctx } = surf;
   ctx.translate(24, 24);
-  ctx.fillStyle = paint.edge;
-  crystalPath(ctx, cell, 15);
-  ctx.fill();
   ctx.fillStyle = paint.fill;
-  crystalPath(ctx, cell, 12);
+  crystalPath(ctx, cell, 14);
   ctx.fill();
   ctx.fillStyle = paint.speckle;
-  crystalPath(ctx, cell, 6);
+  crystalPath(ctx, cell, 7);
   ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.7)";
-  ctx.lineWidth = 1.4;
+  // Single flat facet highlight — not a stroke glow.
+  ctx.fillStyle = "rgba(255,255,255,0.55)";
   ctx.beginPath();
-  ctx.moveTo(-3, -8);
-  ctx.lineTo(-1, 2);
-  ctx.stroke();
+  ctx.moveTo(-2, -10);
+  ctx.lineTo(3, -4);
+  ctx.lineTo(-4, -2);
+  ctx.closePath();
+  ctx.fill();
   gemCache.set(cell, canvas);
   return canvas;
 }
@@ -316,6 +309,5 @@ function crystalPath(
 }
 
 export function clearTextureCaches(): void {
-  atlas.clear();
   gemCache.clear();
 }
