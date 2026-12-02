@@ -53,11 +53,20 @@ describe("menu layout overlap", () => {
     }
   }
 
-  it("keeps the title menu to start, high score, and settings", () => {
+  it("offers an end-run action on the pause menu", () => {
+    const layout = computeLayout(390, 844);
+    const ids = layoutScreen("paused", layout.viewHeight, layout.safeView, flags).buttons.map((b) => b.id);
+    expect(ids).toContain("resume");
+    expect(ids).toContain("restart");
+    expect(ids).toContain("abandon");
+    expect(ids).toContain("settings");
+  });
+
+  it("keeps the title menu to start, daily vein, high score, and settings", () => {
     const layout = computeLayout(390, 844);
     const screen = layoutScreen("title", layout.viewHeight, layout.safeView, flags);
     const ids = screen.buttons.map((b) => b.id).sort();
-    expect(ids).toEqual(["play", "settings"].sort());
+    expect(ids.sort()).toEqual(["daily", "play", "settings"].sort());
     expect(screen.highScore).toBeTruthy();
     expect(screen.title).toBeTruthy();
   });

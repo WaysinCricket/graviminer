@@ -23,15 +23,15 @@ export const MAX_FRAME_DT = 0.08;
 export const MAX_PHYSICS_STEPS = 6;
 export const CONTACT_ITERATIONS = 5;
 
-export const GRAVITY = 1450;
+export const GRAVITY = 650;
 export const MINER_RADIUS = 16;
 export const MINER_MASS = 1.25;
-export const MINER_FRICTION = 0.62;
+export const MINER_FRICTION = 0.50;
 export const MINER_RESTITUTION = 0.04;
 export const MINER_LINEAR_DRAG = 0.35;
-export const MINER_ANGULAR_DRAG = 1.4;
-export const MAX_SPEED = 820;
-export const MAX_SPIN = 16;
+export const MINER_ANGULAR_DRAG = 1.8;
+export const MAX_SPEED = 450;
+export const MAX_SPIN = 7;
 export const CONTACT_SLOP = 0.35;
 export const CORRECTION_PERCENT = 0.8;
 
@@ -51,8 +51,23 @@ export const DIG_BUDGET_ACTIVE_CAP = 14;
 export const DEBRIS_MAX_SIZE = 8;
 export const DEBRIS_SEARCH_CAP = 20;
 
-export const ENERGY_MAX = 100;
-export const ENERGY_GRACE = 2.4;
+export const ENERGY_MAX = 200;
+export const ENERGY_GRACE = 4;
+
+/** Softlock detector: expensive read-only queries run at this rate. */
+export const SOFTLOCK_CHECK_INTERVAL = 0.25;
+/** Confirmed immobile trap auto-ends after this countdown. */
+export const SOFTLOCK_TRAP_TIME = 3;
+/** Attempting without progress for this long shows an end-run prompt. */
+export const SOFTLOCK_PROMPT_TIME = 8;
+/** Linear speed at or below this is treated as stationary (world units / s). */
+export const SOFTLOCK_STILL_SPEED = 18;
+/** Angular speed at or below this is treated as no effective spin (rad / s). */
+export const SOFTLOCK_STILL_OMEGA = 0.45;
+/** Displacement from the last progress anchor that counts as progress. */
+export const SOFTLOCK_PROGRESS_DISTANCE = 10;
+/** Absolute angle change from the last progress anchor that counts as progress. */
+export const SOFTLOCK_PROGRESS_ANGLE = 0.3;
 
 export const CAMERA_FOLLOW = 7;
 export const KEEP_CHUNKS_ABOVE = 3;
@@ -62,7 +77,34 @@ export const PREFETCH_CHUNKS_BELOW = 2;
 export const PREFETCH_CHUNKS_PER_PUMP = 2;
 export const EVICTED_SET_CAP = 192;
 
+export const RESONANCE_MAX_LAYER = 5;
+export const RESONANCE_RESET = 1.5;
+/** Score multipliers by resonance layer (index 0 unused, 1..5). */
+export const RESONANCE_SCORE_MULT = [1, 1, 1.25, 1.6, 2.1, 2.8] as const;
+/** Dig cost scale by resonance layer. */
+export const RESONANCE_DIG_SCALE = [1, 1, 0.88, 0.76, 0.64, 0.52] as const;
+
+export const EXPLOSIVE_FUSE = 2;
+export const EXPLOSIVE_RADIUS = 56;
+export const EXPLOSIVE_IMPULSE = 520;
+export const EXPLOSIVE_CHAIN_DELAY = 0.12;
+export const EXPLOSIVE_DIG_COST = 0.3;
+
+export const THEME_GAP_MIN = 300;
+export const THEME_GAP_MAX = 500;
+export const THEME_THICKNESS_MIN = 70;
+export const THEME_THICKNESS_MAX = 120;
+export const ICE_FRICTION = 0.08;
+
+export const LOOSE_MAX_BODIES = 8;
+export const LOOSE_MAX_CELLS = 10;
+export const LOOSE_SMASH_SPEED = 140;
+
+export const REPLAY_HZ = 30;
+export const REPLAY_WINDOW = 3;
+
 export const HIGH_SCORE_KEY = "graviminer-highscore";
+export const DAILY_BOARD_KEY = "graviminer-daily-board";
 export const QUALITY_KEY = "graviminer-quality";
 export const PERF_HUD_KEY = "graviminer-perf-hud";
 export const SFX_KEY = "graviminer-sfx";

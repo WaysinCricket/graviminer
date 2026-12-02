@@ -2,24 +2,37 @@ import { Feedback } from "../audio/feedback";
 import { PointerRouter, type PointerRole } from "../input/PointerRouter";
 import { EnergySystem } from "../mining/EnergySystem";
 import { digAt, digFromBody, laneAimPoint } from "../mining/DigSystem";
+import { oreCellKey, ResonanceSystem } from "../mining/ResonanceSystem";
 import { collectIsolatedDebris } from "../physics/debris";
 import { MinerBody } from "../physics/MinerBody";
-import { contourCacheFor, stepMiner } from "../physics/collide";
+import { contourCacheFor, resolveCircleCircle, stepMiner } from "../physics/collide";
+import {
+  detonateDue,
+  nudgeCharges,
+  pruneCharges,
+  spawnCharge,
+  stepCharge,
+  type ExplosiveCharge,
+} from "../physics/explosives";
+import { pruneRocks, releaseUnsupportedLoose, stepLooseRock, type LooseRock } from "../physics/looseRocks";
 import type { HighScore, PlatformAdapter, SafeArea } from "../platform/types";
 import { ParticleSystem } from "../render/particles";
+import { biomeAtDepthMeters } from "../terrain/biomes";
 import { surfaceWorldY } from "../terrain/generate";
-import { Cell, materialPaint } from "../terrain/materials";
+import { Cell, isExplosiveOre, materialPaint } from "../terrain/materials";
 import { TerrainWorld } from "../terrain/TerrainWorld";
 import {
   allInteractiveButtons,
   hitButton,
   layoutDigButtons,
+  layoutSoftlockPrompt,
   viewToWorld,
   type UiButton,
   type ViewLayout,
 } from "../ui/layout";
 import {
   CAMERA_FOLLOW,
+  CELL,
   DEBUG_COLLISION_KEY,
   DIG_BUDGET_ACTIVE_CAP,
   DIG_BUDGET_IDLE_CAP,
@@ -28,6 +41,7 @@ import {
   FIXED_DT,
   HAPTICS_KEY,
   HIGH_SCORE_KEY,
+  LOOSE_MAX_BODIES,
   MAX_FRAME_DT,
   MAX_PHYSICS_STEPS,
   PERF_HUD_KEY,
@@ -38,7 +52,10 @@ import {
   VIEW_WIDTH,
   WORLD_WIDTH,
 } from "./constants";
-import type { GameState, Phase } from "./GameState";
+import { dateKey, dailySeed, loadDailyBoard, recordDailyScore, type DailyEntry } from "./daily";
+import type { EndReason, GameState, Phase } from "./GameState";
+import { ReplayRecorder } from "./ReplayRecorder";
+import { SoftlockDetector } from "./SoftlockDetector";
 import { nowMs, PerfStats } from "./perf";
 import { parseQuality, QUALITY_PRESETS, type QualityId } from "./quality";
 
@@ -82,6 +99,18 @@ export class Game implements GameState {
   heldRight = false;
   pointers = new PointerRouter();
   feedback: Feedback;
+  endReason: EndReason | null = null;
+  softlock = new SoftlockDetector();
+  resonance = new ResonanceSystem();
+  charges: ExplosiveCharge[] = [];
+  rocks: LooseRock[] = [];
+  replay = new ReplayRecorder();
+  dailyRun = false;
+  dailyDate = dateKey();
+  dailyBoard: DailyEntry[] = [];
+  biggestBlast = 0;
+  biggestCollapse = 0;
+  biome: import("../terrain/biomes").BiomeId = "normal";
 
   pointerDown = false;
   pointerViewX = 0;
@@ -109,6 +138,7 @@ export class Game implements GameState {
     this.loadPrefs();
     this.snapCamera();
     this.loadHighScore();
+    this.dailyBoard = loadDailyBoard(this.platform);
     this.preparePreview(seed ?? 0x51a77e11);
   }
 
@@ -121,12 +151,16 @@ export class Game implements GameState {
   }
 
   interactiveButtons(): UiButton[] {
-    return allInteractiveButtons(this.phase, this.viewHeight, this.safeView, this.quality, {
+    const buttons = allInteractiveButtons(this.phase, this.viewHeight, this.safeView, this.quality, {
       sfxOn: this.sfxOn,
       hapticsOn: this.hapticsOn,
       showPerf: this.showPerf,
       debugCollision: this.debugCollision,
     });
+    if (this.phase === "playing" && this.softlock.promptVisible) {
+      return [...buttons, ...layoutSoftlockPrompt(this.viewHeight, this.safeView)];
+    }
+    return buttons;
   }
 
   requestUiRedraw(): void {
@@ -165,11 +199,21 @@ export class Game implements GameState {
     this.hintTime = 0;
     this.newBest = false;
     this.pausedByHide = false;
+    this.endReason = null;
+    this.softlock.reset();
+    this.resetGameplay();
     this.lastContacts = [];
     this.requestWorldRedraw();
   }
 
-  startRun(seed?: number): void {
+  startDailyRun(): void {
+    this.dailyDate = dateKey();
+    this.startRun(dailySeed(this.dailyDate), { daily: true });
+  }
+
+  startRun(seed?: number, opts?: { daily?: boolean }): void {
+    this.dailyRun = !!opts?.daily;
+    if (this.dailyRun) this.dailyDate = dateKey();
     this.seed =
       seed ??
       ((Math.imul((this.platform.now() ^ (Math.random() * 0x7fffffff)) | 0, 0x9e3779b1) >>>
@@ -202,8 +246,22 @@ export class Game implements GameState {
     this.depthMeters = 0;
     this.pausedByHide = false;
     this.invalidHint = 0;
+    this.endReason = null;
+    this.softlock.reset();
+    this.resetGameplay();
     this.lastContacts = [];
     this.requestWorldRedraw();
+  }
+
+  private resetGameplay(): void {
+    this.resonance.resetRun();
+    this.energy.costScale = 1;
+    this.charges = [];
+    this.rocks = [];
+    this.replay.reset();
+    this.biggestBlast = 0;
+    this.biggestCollapse = 0;
+    this.biome = "normal";
   }
 
   private resetInput(): void {
@@ -349,12 +407,25 @@ export class Game implements GameState {
       this.startRun();
       return;
     }
+    if (id === "daily") {
+      this.startDailyRun();
+      return;
+    }
     if (id === "pause") {
       this.pause();
       return;
     }
     if (id === "resume") {
       this.resume();
+      return;
+    }
+    if (id === "abandon") {
+      this.abandonRun();
+      return;
+    }
+    if (id === "softlock-dismiss") {
+      this.softlock.dismissPrompt();
+      this.requestUiRedraw();
       return;
     }
     if (id === "settings") {
@@ -445,9 +516,26 @@ export class Game implements GameState {
       this.updateCamera(dt);
       this.syncSwipeWorldFromCamera();
       this.updateReticle();
+      this.replay.record(dt, {
+        x: this.miner.x,
+        y: this.miner.y,
+        angle: this.miner.angle,
+        digging: this.digActive,
+      });
+      if (this.phase === "playing") this.tickSoftlock(dt);
     } else if (this.phase === "gameover") {
       this.particles.update(dt);
-      this.updateCamera(dt);
+      this.replay.tickPlayback(dt);
+      const pose = this.replay.poseAt();
+      if (pose) {
+        const tx = this.clampCamX(pose.x - this.viewWidth * 0.5);
+        const ty = pose.y - this.viewHeight * 0.38;
+        const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
+        this.cameraX += (tx - this.cameraX) * k;
+        this.cameraY += (ty - this.cameraY) * k;
+      } else {
+        this.updateCamera(dt);
+      }
     }
   }
 
@@ -466,16 +554,87 @@ export class Game implements GameState {
     this.world.syncWindow(this.miner.y);
     this.world.pumpPrefetch();
 
+    this.stepDynamicBodies(dt);
+
     this.syncSwipeWorldFromCamera();
     this.applyDig(dt);
     this.collectOres();
+    this.resolveExplosions();
 
     const surface = surfaceWorldY(this.miner.x, this.seed);
     this.depthMeters = Math.max(0, (this.miner.y - surface) / 12);
+    this.biome = biomeAtDepthMeters(this.depthMeters, this.seed);
 
+    this.resonance.tick(dt);
+    this.energy.costScale = this.resonance.digCostScale;
     this.energy.tickDepleted(dt);
     if (this.energy.isGameOver(ENERGY_GRACE)) {
-      this.finishRun();
+      this.finishRun("ENERGY_DEPLETED");
+    }
+  }
+
+  private stepDynamicBodies(dt: number): void {
+    const miner = this.miner;
+    for (const c of this.charges) {
+      stepCharge(c, this.world, dt);
+      if (c.alive) resolveCircleCircle(miner, c.body);
+    }
+    let smash = 0;
+    for (const r of this.rocks) {
+      smash += stepLooseRock(r, this.world, dt);
+      resolveCircleCircle(miner, r.body, 0.08, 0.4);
+    }
+    if (smash > this.biggestCollapse) this.biggestCollapse = smash;
+    for (let i = 0; i < this.rocks.length; i++) {
+      for (let j = i + 1; j < this.rocks.length; j++) {
+        resolveCircleCircle(this.rocks[i]!.body, this.rocks[j]!.body, 0.08, 0.35);
+      }
+      for (const c of this.charges) {
+        if (c.alive) resolveCircleCircle(this.rocks[i]!.body, c.body);
+      }
+    }
+    this.charges = pruneCharges(this.charges);
+    this.rocks = pruneRocks(this.rocks, miner.y);
+  }
+
+  private resolveExplosions(): void {
+    const bodies = [this.miner, ...this.charges.filter((c) => c.alive).map((c) => c.body), ...this.rocks.map((r) => r.body)];
+    const blasts = detonateDue(this.world, this.charges, bodies);
+    const preset = QUALITY_PRESETS[this.quality];
+    for (const blast of blasts) {
+      if (blast.carved > this.biggestBlast) this.biggestBlast = blast.carved;
+      this.replay.note("blast", blast.carved, blast.x, blast.y);
+      this.particles.spawnDust(blast.x, blast.y, "#C45C3E", Math.min(preset.dustPerCell * 8, 24));
+      this.feedback.ore();
+      this.absorbOres(blast.ores);
+      const loose = releaseUnsupportedLoose(this.world, cellSeedsAround(blast.x, blast.y, blast.radius), this.rocks, LOOSE_MAX_BODIES);
+      this.ingestLoose(loose);
+      this.requestWorldRedraw();
+    }
+    this.charges = pruneCharges(this.charges);
+  }
+
+  private ingestLoose(result: { rocks: LooseRock[]; droppedCells: number; overflowed: number }): void {
+    if (result.droppedCells > this.biggestCollapse) this.biggestCollapse = result.droppedCells;
+    if (result.rocks.length) {
+      this.rocks.push(...result.rocks);
+      const r = result.rocks[0]!;
+      this.replay.note("collapse", result.droppedCells, r.body.x, r.body.y);
+    }
+  }
+
+  private absorbOres(items: { cell: number; x: number; y: number; i: number; j: number }[]): void {
+    const preset = QUALITY_PRESETS[this.quality];
+    for (const item of items) {
+      const same = new Set(
+        items.filter((it) => it.cell === item.cell).map((it) => oreCellKey(it.i, it.j)),
+      );
+      const mult = this.resonance.collect(this.world, item.i, item.j, item.cell, item.x, item.y, same);
+      this.energy.collectOre(item.cell, mult);
+      this.particles.spawnCollect(item.x, item.y, item.cell, preset.sparkCount);
+      this.feedback.ore();
+      if (this.resonance.layer > 1) this.replay.note("resonance", this.resonance.layer, item.x, item.y);
+      else this.replay.note("collect", 1, item.x, item.y);
     }
   }
 
@@ -554,6 +713,14 @@ export class Game implements GameState {
       anyErase = true;
       const paint = materialPaint(c.cell);
       this.particles.spawnDust(c.x, c.y, paint.fill, preset.dustPerCell);
+      this.resonance.noteDig(c.cell);
+      if (isExplosiveOre(c.cell)) {
+        this.charges.push(spawnCharge(c.x, c.y));
+      }
+      nudgeCharges(this.charges, c.x, c.y);
+    }
+    if (erasedCells.length > 0) {
+      this.ingestLoose(releaseUnsupportedLoose(this.world, erasedCells, this.rocks, LOOSE_MAX_BODIES));
     }
 
     this.digBudget = Math.max(0, remaining);
@@ -614,18 +781,51 @@ export class Game implements GameState {
       this.miner.y,
       this.miner.radius + 2,
     );
-    const preset = QUALITY_PRESETS[this.quality];
-    for (const item of got) {
-      this.energy.collectOre(item.cell);
-      this.particles.spawnCollect(item.x, item.y, item.cell, preset.sparkCount);
-      this.feedback.ore();
+    this.absorbOres(got);
+  }
+
+  abandonRun(): void {
+    if (this.phase === "playing" || this.phase === "paused") {
+      this.finishRun("ABANDONED");
     }
   }
 
-  private finishRun(): void {
+  private tickSoftlock(dt: number): void {
+    const action = this.softlock.update(
+      {
+        body: this.miner,
+        world: this.world,
+        energy: this.energy,
+        attempting: this.heldLeft || this.heldForward || this.heldRight || this.pointerDown,
+        dug: this.digActive,
+        score: this.energy.score,
+      },
+      dt,
+      true,
+    );
+    if (action === "trapped") {
+      this.finishRun("TRAPPED");
+      return;
+    }
+    if (this.softlock.trapArmed || this.softlock.promptVisible) this.requestUiRedraw();
+  }
+
+  private finishRun(reason: EndReason): void {
+    if (this.phase === "gameover") return;
+    this.endReason = reason;
     this.phase = "gameover";
+    this.softlock.reset();
     this.resetInput();
+    this.replay.finalize();
     this.requestWorldRedraw();
+    if (this.dailyRun) {
+      this.dailyBoard = recordDailyScore(this.platform, {
+        date: this.dailyDate,
+        score: this.energy.score,
+        depth: this.depthMeters,
+        at: Date.now(),
+      });
+    }
     const rec: HighScore = {
       score: this.energy.score,
       depth: this.depthMeters,
@@ -707,6 +907,19 @@ export class Game implements GameState {
     if (!this.highScore) return;
     this.platform.setStorage(HIGH_SCORE_KEY, JSON.stringify(this.highScore));
   }
+}
+
+function cellSeedsAround(x: number, y: number, radius: number): { i: number; j: number }[] {
+  const i0 = Math.floor((x - radius) / CELL);
+  const j0 = Math.floor((y - radius) / CELL);
+  const i1 = Math.floor((x + radius) / CELL);
+  const j1 = Math.floor((y + radius) / CELL);
+  const seeds: { i: number; j: number }[] = [];
+  const step = 2;
+  for (let j = j0; j <= j1; j += step) {
+    for (let i = i0; i <= i1; i += step) seeds.push({ i, j });
+  }
+  return seeds;
 }
 
 export function defaultDigButtons(viewHeight = VIEW_HEIGHT): UiButton[] {

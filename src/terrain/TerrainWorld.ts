@@ -401,9 +401,9 @@ export class TerrainWorld {
     return n;
   }
 
-  collectOresAt(wx: number, wy: number, radius: number): { cell: number; x: number; y: number }[] {
+  collectOresAt(wx: number, wy: number, radius: number): { cell: number; x: number; y: number; i: number; j: number }[] {
     const r2 = radius * radius;
-    const found: { cell: number; x: number; y: number }[] = [];
+    const found: { cell: number; x: number; y: number; i: number; j: number }[] = [];
     this.forCellsInRect(wx - radius, wy - radius, wx + radius, wy + radius, (i, j, cell) => {
       if (!isOre(cell)) return;
       const cx = (i + 0.5) * CELL;
@@ -412,7 +412,7 @@ export class TerrainWorld {
       const dy = cy - wy;
       if (dx * dx + dy * dy <= r2) {
         this.setCell(i, j, Cell.Empty);
-        found.push({ cell, x: cx, y: cy });
+        found.push({ cell, x: cx, y: cy, i, j });
       }
     });
     return found;

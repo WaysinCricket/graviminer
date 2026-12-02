@@ -34,7 +34,10 @@ export type UiButtonId =
   | "perf-toggle"
   | "sfx-toggle"
   | "haptics-toggle"
-  | "debug-toggle";
+  | "debug-toggle"
+  | "abandon"
+  | "softlock-dismiss"
+  | "daily";
 
 export interface UiButton {
   id: UiButtonId;
@@ -77,6 +80,10 @@ export interface ScreenLayout {
   hud?: HudLayout;
   score?: TextSlot;
   depth?: TextSlot;
+  resonance?: TextSlot;
+  blast?: TextSlot;
+  daily?: TextSlot;
+  replay?: LayoutBox;
 }
 
 const PAD = Space.lg;
@@ -113,9 +120,25 @@ export const LABELS = {
   score: "分数",
   paused: "已暂停",
   gameover: "能量耗尽",
+  gameoverTrapped: "无法脱困",
+  gameoverAbandoned: "本局已结束",
+  gameoverEnergySub: "这一轮到此为止。",
+  gameoverTrappedSub: "矿工已卡住，本局结束。",
+  gameoverAbandonedSub: "你结束了这一轮。",
+  abandon: "结束本局",
+  keepTrying: "继续尝试",
+  trappedHint: "无法脱困",
+  stuckHint: "没有进展，要结束本局吗？",
   noEnergy: "能量不足",
   digHint: "滑动矿灯，或按住 左挖 / 前挖 / 右挖",
   digBlocked: "在矿灯光束内挖掘",
+  daily: "每日矿脉",
+  resonance: "最高共振",
+  blast: "最大坍塌 / 爆破",
+  replay: "最佳瞬间",
+  dailyBest: "今日最佳",
+  ice: "冰晶层",
+  mud: "软泥层",
 } as const;
 
 export function computeLayout(
@@ -300,6 +323,7 @@ function layoutTitle(content: LayoutBox, _viewHeight: number): ScreenLayout {
   const buttonArea: LayoutBox = { ...content, h: Math.max(PRIMARY_H + SECONDARY_H + GAP, content.h - creditH) };
   const buttons = columnFromBottom(buttonArea, [
     { id: "play", label: LABELS.play, h: PRIMARY_H },
+    { id: "daily", label: LABELS.daily, h: SECONDARY_H },
     { id: "settings", label: LABELS.settings, h: SECONDARY_H },
   ]);
   const bottom = buttons[0] ? buttons[0].y - 24 : content.y + content.h * 0.5;
@@ -356,9 +380,16 @@ function layoutSettings(content: LayoutBox, _flags: LayoutFlags): ScreenLayout {
 }
 
 function layoutPaused(content: LayoutBox, _viewHeight: number): ScreenLayout {
-  const buttons = columnFromBottom(content, [
+  const topReserve = 112;
+  const buttonArea: LayoutBox = {
+    ...content,
+    y: content.y + topReserve,
+    h: Math.max(0, content.h - topReserve),
+  };
+  const buttons = columnFromBottom(buttonArea, [
     { id: "resume", label: LABELS.resume, h: PRIMARY_H },
     { id: "restart", label: LABELS.restart, h: SECONDARY_H },
+    { id: "abandon", label: LABELS.abandon, h: SECONDARY_H },
     { id: "settings", label: LABELS.settings, h: SECONDARY_H },
   ]);
   return {
@@ -369,19 +400,54 @@ function layoutPaused(content: LayoutBox, _viewHeight: number): ScreenLayout {
   };
 }
 
+/** In-run prompt shown after 8s of unsuccessful attempts. */
+export function layoutSoftlockPrompt(viewHeight: number, safeView: SafeArea): UiButton[] {
+  const content = contentBox(viewHeight, safeView);
+  const digs = layoutDigButtons(viewHeight, safeView);
+  const digTop = digs[0]?.y ?? content.y + content.h;
+  const width = colWidth(content);
+  const x = content.x + (content.w - width) / 2;
+  const bottom = digTop - 16;
+  const dismiss: UiButton = {
+    id: "softlock-dismiss",
+    x,
+    y: bottom - SECONDARY_H,
+    w: width,
+    h: SECONDARY_H,
+    label: LABELS.keepTrying,
+  };
+  const abandon: UiButton = {
+    id: "abandon",
+    x,
+    y: dismiss.y - GAP - PRIMARY_H,
+    w: width,
+    h: PRIMARY_H,
+    label: LABELS.abandon,
+  };
+  return [abandon, dismiss];
+}
+
 function layoutGameOver(content: LayoutBox, _viewHeight: number): ScreenLayout {
   const buttons = columnFromBottom(content, [{ id: "again", label: LABELS.again, h: PRIMARY_H }]);
   const cx = VIEW_WIDTH / 2;
-  const titleY = content.y + 48;
+  const titleY = content.y + 36;
+  const againY = buttons[0]?.y ?? content.y + content.h;
+  const statsBottom = titleY + 210;
+  const replayH = Math.max(72, Math.min(120, againY - 28 - statsBottom));
+  const replayY = againY - 16 - replayH;
   return {
     content,
     buttons,
     title: { x: cx, y: titleY, align: "center" },
-    subtitle: { x: cx, y: titleY + 36, align: "center" },
-    score: { x: cx - 70, y: titleY + 110, align: "center" },
-    depth: { x: cx + 70, y: titleY + 110, align: "center" },
-    highScore: { x: cx, y: titleY + 170, align: "center" },
-    credits: { x: cx, y: (buttons[0]?.y ?? content.y + content.h) - 24, align: "center" },
+    subtitle: { x: cx, y: titleY + 32, align: "center" },
+    score: { x: cx - 70, y: titleY + 96, align: "center" },
+    depth: { x: cx + 70, y: titleY + 96, align: "center" },
+    resonance: { x: cx - 70, y: titleY + 148, align: "center" },
+    blast: { x: cx + 70, y: titleY + 148, align: "center" },
+    highScore: { x: cx, y: Math.min(titleY + 188, replayY - 10), align: "center" },
+    daily: { x: cx, y: Math.min(titleY + 210, replayY - 10), align: "center" },
+    replay: { x: content.x + 16, y: replayY, w: content.w - 32, h: replayH },
+    credits: { x: cx, y: againY - 8, align: "center" },
   };
 }
 

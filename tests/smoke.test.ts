@@ -26,10 +26,11 @@ describe("run smoke", () => {
     const game = new Game(makeTestPlatform(), 99);
     game.startRun(99);
     game.energy.energy = 0;
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 360; i++) {
       game.tick(1 / 60);
     }
     expect(game.phase).toBe("gameover");
+    expect(game.endReason).toBe("ENERGY_DEPLETED");
   });
 
   it("pause freezes the miner and resume does not catch up background time", () => {

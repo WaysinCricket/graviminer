@@ -5,18 +5,40 @@ export const enum Cell {
   Rock = 3,
   HardRock = 4,
   Bedrock = 5,
+  Ice = 6,
+  Mud = 7,
+  LooseRock = 8,
+  LooseHardRock = 9,
   OreCopper = 10,
   OreSilver = 11,
   OreGold = 12,
   OreCrystal = 13,
+  OreExplosive = 14,
 }
 
 export function isSolid(cell: number): boolean {
   return cell !== Cell.Empty;
 }
 
+/** Collectible gems only. Explosive ore is dug, not picked up by contact. */
 export function isOre(cell: number): boolean {
   return cell >= Cell.OreCopper && cell <= Cell.OreCrystal;
+}
+
+export function isExplosiveOre(cell: number): boolean {
+  return cell === Cell.OreExplosive;
+}
+
+export function isIce(cell: number): boolean {
+  return cell === Cell.Ice;
+}
+
+export function isMud(cell: number): boolean {
+  return cell === Cell.Mud;
+}
+
+export function isLoose(cell: number): boolean {
+  return cell === Cell.LooseRock || cell === Cell.LooseHardRock;
 }
 
 export function isDiggable(cell: number): boolean {
@@ -27,13 +49,23 @@ export function isDiggable(cell: number): boolean {
 export function digCost(cell: number): number {
   switch (cell) {
     case Cell.Soil:
-      return 0.32;
+      return 0.24;
     case Cell.Clay:
-      return 0.65;
+      return 0.45;
     case Cell.Rock:
-      return 1.25;
+      return 0.80;
     case Cell.HardRock:
-      return 2.2;
+      return 1.30;
+    case Cell.Ice:
+      return 0.35;
+    case Cell.Mud:
+      return 0.12;
+    case Cell.LooseRock:
+      return 0.80;
+    case Cell.LooseHardRock:
+      return 1.30;
+    case Cell.OreExplosive:
+      return 0.3;
     default:
       return 0;
   }
@@ -81,8 +113,16 @@ export function hardness(cell: number): number {
       return 4;
     case Cell.Bedrock:
       return 99;
+    case Cell.Ice:
+      return 2;
+    case Cell.Mud:
+      return 1;
+    case Cell.LooseRock:
+      return 3;
+    case Cell.LooseHardRock:
+      return 4;
     default:
-      return isOre(cell) ? 2 : 0;
+      return isOre(cell) || isExplosiveOre(cell) ? 2 : 0;
   }
 }
 
@@ -105,6 +145,14 @@ export function materialPaint(cell: number): MaterialPaint {
       return { fill: "#6A7384", speckle: "#8892A0", edge: "#545C6A" };
     case Cell.Bedrock:
       return { fill: "#3E3D42", speckle: "#55545A", edge: "#2A292E" };
+    case Cell.Ice:
+      return { fill: "#D5E4F0", speckle: "#F2F7FB", edge: "#B7C9D8" };
+    case Cell.Mud:
+      return { fill: "#8A6A4E", speckle: "#A48468", edge: "#6E5340" };
+    case Cell.LooseRock:
+      return { fill: "#7A8088", speckle: "#939AA4", edge: "#5E646C" };
+    case Cell.LooseHardRock:
+      return { fill: "#585F6C", speckle: "#727A88", edge: "#444A56" };
     case Cell.OreCopper:
       return { fill: "#E08A4A", speckle: "#F0B078", edge: "#C46E32", glow: "#F0A060" };
     case Cell.OreSilver:
@@ -113,6 +161,8 @@ export function materialPaint(cell: number): MaterialPaint {
       return { fill: "#E8C04A", speckle: "#FFE889", edge: "#C4A030", glow: "#F0D46A" };
     case Cell.OreCrystal:
       return { fill: "#C46AD4", speckle: "#E8A8F0", edge: "#A44AB8", glow: "#E090F0" };
+    case Cell.OreExplosive:
+      return { fill: "#C45C3E", speckle: "#E8A878", edge: "#8E3A28", glow: "#F0A060" };
     default:
       return { fill: "#000000", speckle: "#000000", edge: "#000000" };
   }

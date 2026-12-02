@@ -1,14 +1,23 @@
 import type { Feedback } from "../audio/feedback";
 import type { PointerRouter } from "../input/PointerRouter";
 import type { EnergySystem } from "../mining/EnergySystem";
+import type { ResonanceSystem } from "../mining/ResonanceSystem";
+import type { ExplosiveCharge } from "../physics/explosives";
+import type { LooseRock } from "../physics/looseRocks";
 import type { MinerBody } from "../physics/MinerBody";
 import type { SafeArea } from "../platform/types";
 import type { ParticleSystem } from "../render/particles";
+import type { BiomeId } from "../terrain/biomes";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
+import type { DailyEntry } from "./daily";
 import type { PerfStats } from "./perf";
 import type { QualityId } from "./quality";
+import type { ReplayRecorder } from "./ReplayRecorder";
+import type { SoftlockDetector } from "./SoftlockDetector";
 
 export type Phase = "title" | "playing" | "paused" | "gameover" | "settings";
+
+export type EndReason = "TRAPPED" | "ENERGY_DEPLETED" | "ABANDONED";
 
 export interface GameState {
   phase: Phase;
@@ -50,4 +59,16 @@ export interface GameState {
   heldRight: boolean;
   pointers: PointerRouter;
   feedback: Feedback;
+  endReason: EndReason | null;
+  softlock: SoftlockDetector;
+  resonance: ResonanceSystem;
+  charges: ExplosiveCharge[];
+  rocks: LooseRock[];
+  replay: ReplayRecorder;
+  dailyRun: boolean;
+  dailyDate: string;
+  dailyBoard: DailyEntry[];
+  biggestBlast: number;
+  biggestCollapse: number;
+  biome: BiomeId;
 }

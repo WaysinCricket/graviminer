@@ -1,4 +1,5 @@
 import { CELL, SURFACE_Y, WALL_CELLS, WORLD_CELLS_X } from "../game/constants";
+import { biomeAtDepthMeters, depthMetersOfCell } from "./biomes";
 import { Cell } from "./materials";
 import { fbm, hash2 } from "./noise";
 
@@ -57,7 +58,7 @@ function wormCave(i: number, j: number, seed: number): boolean {
   return false;
 }
 
-function oreAt(i: number, j: number, depth: number, seed: number): number {
+function oreAt(i: number, j: number, depth: number, seed: number, sparse: boolean): number {
   if (depth < 5) return Cell.Empty;
   const v = fbm(i * 0.11, j * 0.09, seed + 23, 4);
   const w = fbm(i * 0.2, j * 0.18, seed + 29, 3);
@@ -65,13 +66,36 @@ function oreAt(i: number, j: number, depth: number, seed: number): number {
   let width = 0.034;
   if (depth > 50) width = 0.04;
   if (depth > 140) width = 0.048;
+  if (sparse) width *= 0.35;
   if (band > width) return Cell.Empty;
   if (w < 0.38) return Cell.Empty;
+  if (sparse && hash2(i, j, seed + 41) < 0.55) return Cell.Empty;
   const t = hash2(i, j, seed + 31);
   if (depth > 240 && t > 0.8 && w > 0.52) return Cell.OreCrystal;
   if (depth > 140 && t > 0.62) return Cell.OreGold;
   if (depth > 55 && t > 0.42) return Cell.OreSilver;
   return Cell.OreCopper;
+}
+
+function maybeExplosive(i: number, j: number, depth: number, seed: number): boolean {
+  if (depth < 35) return false;
+  const t = hash2(i, j, seed + 61);
+  // Rare singles, sometimes a 2-cell cluster if a neighbor would also qualify.
+  let p = 0.0045;
+  if (depth > 120) p = 0.006;
+  if (hash2(i - 1, j, seed + 61) > 1 - p || hash2(i, j - 1, seed + 61) > 1 - p) p *= 3;
+  return t > 1 - p;
+}
+
+function maybeLoose(i: number, j: number, depth: number, seed: number, mat: number): number {
+  if (mat !== Cell.Rock && mat !== Cell.HardRock) return mat;
+  if (depth < 40) return mat;
+  const t = hash2(i, j, seed + 53);
+  let p = 0.045;
+  // Grow small patches from a neighbor so pieces stay compact.
+  if (hash2(i - 1, j, seed + 53) > 0.92 || hash2(i, j - 1, seed + 53) > 0.92) p = 0.28;
+  if (t < 1 - p) return mat;
+  return mat === Cell.HardRock ? Cell.LooseHardRock : Cell.LooseRock;
 }
 
 /** Deterministic cell generator. Same seed and coordinates always yield the same cell. */
@@ -93,6 +117,9 @@ export function generateCell(i: number, j: number, seed: number): number {
     }
   }
 
+  const depthM = depthMetersOfCell(j, surface);
+  const biome = biomeAtDepthMeters(depthM, seed);
+
   const mix = fbm(i * 0.08, j * 0.08, seed + 17, 4);
   let mat: number = Cell.Soil;
   if (depth > 28 + mix * 18) mat = Cell.Clay;
@@ -104,7 +131,16 @@ export function generateCell(i: number, j: number, seed: number): number {
   if (mix > 0.82 && mat === Cell.Rock) mat = Cell.HardRock;
   if (mix < 0.2 && mat === Cell.HardRock) mat = Cell.Rock;
 
-  const ore = oreAt(i, j, depth, seed);
+  if (biome === "ice") {
+    mat = Cell.Ice;
+  } else if (biome === "mud") {
+    mat = Cell.Mud;
+  } else {
+    mat = maybeLoose(i, j, depth, seed, mat);
+  }
+
+  const ore = oreAt(i, j, depth, seed, biome === "mud");
   if (ore !== Cell.Empty) return ore;
+  if (biome !== "mud" && maybeExplosive(i, j, depth, seed)) return Cell.OreExplosive;
   return mat;
 }
