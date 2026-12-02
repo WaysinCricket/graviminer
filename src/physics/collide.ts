@@ -6,6 +6,7 @@ import {
   ICE_FRICTION,
   MINER_FRICTION,
   MINER_RESTITUTION,
+  POSE_ASSIST_DONE_ANGLE,
   WORLD_WIDTH,
 } from "../game/constants";
 import { isBlocking } from "../terrain/blocking";
@@ -247,18 +248,25 @@ export function collideMiner(
     }
   }
 
-  (body as MinerBody & { icy?: boolean }).icy = icy;
+  body.icy = icy;
   if (body.grounded && !icy) {
     const speed = Math.hypot(body.vx, body.vy);
-    if (speed < 10 && Math.abs(body.omega) < 0.6) {
-      body.vx *= 0.5;
-      body.vy *= 0.5;
-      body.omega *= 0.5;
-    }
-    if (speed < 2.5 && Math.abs(body.omega) < 0.2) {
-      body.vx = 0;
-      body.vy = 0;
-      body.omega = 0;
+    // A tilted miner may be under pose-assist torque. The rest-snap would
+    // zero the tiny per-step Δω and the rolling vx that friction produces,
+    // so the flip would stall. Upright rest still snaps as before.
+    const tilted =
+      Math.abs(Math.atan2(Math.sin(body.angle), Math.cos(body.angle))) > POSE_ASSIST_DONE_ANGLE;
+    if (!tilted) {
+      if (speed < 10 && Math.abs(body.omega) < 0.6) {
+        body.vx *= 0.5;
+        body.vy *= 0.5;
+        body.omega *= 0.5;
+      }
+      if (speed < 2.5 && Math.abs(body.omega) < 0.2) {
+        body.vx = 0;
+        body.vy = 0;
+        body.omega = 0;
+      }
     }
   } else if (body.grounded && icy) {
     // Ice should stay slippery: only a very light settle, no hard snap to rest.

@@ -23,6 +23,8 @@ export interface SoftlockSample {
   /** At least one cell was actually erased this tick. */
   dug: boolean;
   score: number;
+  /** Player pose assist is engaged; spin may be a righting torque, not travel. */
+  assisting?: boolean;
 }
 
 /**
@@ -99,8 +101,12 @@ export class SoftlockDetector {
     }
 
     const speed = Math.hypot(body.vx, body.vy);
+    const angStill = Math.abs(body.omega) <= SOFTLOCK_STILL_OMEGA;
+    // Pose assist in a tight pocket can raise omega without the miner
+    // actually travelling. That must not block a confirmed trap. A miner
+    // who is successfully rolling has linear speed above the still threshold.
     const still =
-      speed <= SOFTLOCK_STILL_SPEED && Math.abs(body.omega) <= SOFTLOCK_STILL_OMEGA;
+      speed <= SOFTLOCK_STILL_SPEED && (angStill || !!sample.assisting);
     // Free fall is excluded because a falling miner is not "still". Contact
     // flicker / slop bounce must not reset a confirmed trap, so we do not
     // require body.grounded on every frame.

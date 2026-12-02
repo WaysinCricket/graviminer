@@ -29,8 +29,8 @@ export class EnergySystem {
   }
 
   /** Pay for a diggable cell. Returns false if there is not enough energy. */
-  tryDigCell(cell: number): boolean {
-    const cost = digCost(cell) * this.costScale;
+  tryDigCell(cell: number, extraScale = 1): boolean {
+    const cost = digCost(cell) * this.costScale * extraScale;
     if (cost <= 0) return false;
     return this.spend(cost).paid;
   }

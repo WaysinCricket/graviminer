@@ -31,7 +31,7 @@ export const MINER_RESTITUTION = 0.04;
 export const MINER_LINEAR_DRAG = 0.35;
 export const MINER_ANGULAR_DRAG = 1.8;
 export const MAX_SPEED = 450;
-export const MAX_SPIN = 7;
+export const MAX_SPIN = 5;
 export const CONTACT_SLOP = 0.35;
 export const CORRECTION_PERCENT = 0.8;
 
@@ -39,10 +39,14 @@ export const CORRECTION_PERCENT = 0.8;
 export const DIG_RANGE = 90;
 export const DIG_HALF_ANGLE = (42 * Math.PI) / 180;
 export const DIG_BRUSH = 13;
-/** Button tunnels are wide enough for the miner to fall through. */
+/** Side-button tunnels are wide enough for the miner to fall through. */
 export const DIG_TUNNEL_RADIUS = MINER_RADIUS + CELL;
+/** Center-button rounded channel radius (width 52, miner diameter 32 + margin). */
+export const DIG_CENTER_RADIUS = 26;
 /** Cells carved per second while digging; independent of display FPS. */
-export const DIG_CELLS_PER_SECOND = 70;
+export const DIG_CELLS_PER_SECOND = 90;
+/** Modest center-lane energy discount so the wider channel is not 30% more expensive per metre. */
+export const DIG_CENTER_COST_SCALE = 0.8;
 /** Max unused cells banked while no dig input is held. */
 export const DIG_BUDGET_IDLE_CAP = 3;
 /** Max unused cells banked while a dig input is held. */
@@ -68,6 +72,33 @@ export const SOFTLOCK_STILL_OMEGA = 0.45;
 export const SOFTLOCK_PROGRESS_DISTANCE = 10;
 /** Absolute angle change from the last progress anchor that counts as progress. */
 export const SOFTLOCK_PROGRESS_ANGLE = 0.3;
+
+/** Half-width of the flat, obstacle-free spawn platform (world units). */
+export const SPAWN_HALF_WIDTH = 96;
+/** Clear air above the spawn floor (world units). */
+export const SPAWN_CLEAR_ABOVE = 96;
+/** Solid floor thickness under the spawn pad (world units). */
+export const SPAWN_FLOOR_DEPTH = 64;
+
+/** |angle| from upright (0 = facing down) treated as severely inverted. */
+export const POSE_ASSIST_INVERT_ANGLE = (120 * Math.PI) / 180;
+/** Linear speed at or below this can start pose assist (world units / s). */
+export const POSE_ASSIST_STILL_SPEED = 16;
+/** Angular speed at or below this can start pose assist (rad / s). */
+export const POSE_ASSIST_STILL_OMEGA = 0.35;
+/** Must stay still and inverted this long before assist engages. */
+export const POSE_ASSIST_STILL_TIME = 0.35;
+/** Limited uprighting torque (N·px). Raw value is high because floor friction and angular drag cancel most of it; visible cap is POSE_ASSIST_MAX_OMEGA. Player miner only. */
+export const POSE_ASSIST_TORQUE = 2800;
+/** Stop assist once |angle| is within this of upright. */
+export const POSE_ASSIST_DONE_ANGLE = (25 * Math.PI) / 180;
+/** Linear speed that interrupts an engaged assist (blast, rock, slide). */
+export const POSE_ASSIST_INTERRUPT_SPEED = 100;
+/** Grounded flicker shorter than this does not count as leaving the ground. */
+export const POSE_ASSIST_AIRBORNE_GRACE = 0.12;
+
+/** Cap on assist-driven spin so the nudge stays gentle. */
+export const POSE_ASSIST_MAX_OMEGA = 2.4;
 
 export const CAMERA_FOLLOW = 7;
 export const KEEP_CHUNKS_ABOVE = 3;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CELL,
+  DIG_CENTER_COST_SCALE,
   ENERGY_GRACE,
   ENERGY_MAX,
   FIXED_DT,
@@ -163,7 +164,7 @@ describe("SoftlockDetector", () => {
     const game = new Game(makeTestPlatform(), 1);
     game.startRun(1);
     const { world, body } = shaftOnto(Cell.HardRock);
-    const leftover = digCost(Cell.HardRock) - 0.2;
+    const leftover = digCost(Cell.HardRock) * DIG_CENTER_COST_SCALE - 0.2;
     expect(leftover).toBeGreaterThan(0);
     install(game, world, body, leftover);
     expect(queryLegalDig(world, body, game.energy).hasLegal).toBe(false);
