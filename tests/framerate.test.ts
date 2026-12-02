@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CELL, DIG_CELLS_PER_SECOND, WORLD_CELLS_X } from "../src/game/constants";
+import { PerfStats } from "../src/game/perf";
 import { Game } from "../src/game/Game";
 import { EnergySystem } from "../src/mining/EnergySystem";
 import { digAt } from "../src/mining/DigSystem";
@@ -56,5 +57,24 @@ describe("frame-rate independent digging", () => {
     expect(game.phase).toBe("playing");
     expect(game.energy.energy).toBeLessThanOrEqual(energy0);
     expect(activeFrames + (energy0 > game.energy.energy ? 1 : 0)).toBeGreaterThan(0);
+  });
+});
+
+
+describe("rAF-based framerate accounting", () => {
+  it("reports presentation FPS from rAF intervals, not CPU work time", () => {
+    const stats = new PerfStats();
+    // 18 frames over 600 ms of presentation time (30 FPS) with 4 ms of CPU each.
+    for (let i = 0; i < 18; i++) {
+      stats.recordFrame(1000 / 30, 1, 2, 10, 0, 4);
+    }
+    expect(stats.fps).toBeGreaterThan(28);
+    expect(stats.fps).toBeLessThan(32);
+    expect(stats.frameMs).toBeGreaterThan(30);
+    expect(stats.frameMs).toBeLessThan(36);
+    expect(stats.cpuMs).toBeGreaterThan(3);
+    expect(stats.cpuMs).toBeLessThan(5);
+    // CPU-only accounting would have claimed ~250 FPS (4 ms work).
+    expect(stats.fps).toBeLessThan(80);
   });
 });

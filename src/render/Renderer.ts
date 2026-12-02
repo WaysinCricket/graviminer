@@ -1,6 +1,5 @@
 import {
   CELL,
-  CHUNK_CELLS,
   CHUNK_SIZE,
   CREDIT_LINE,
   DIG_HALF_ANGLE,
@@ -8,6 +7,7 @@ import {
   GAME_TITLE,
   STUDIO_CREDIT,
   SURFACE_Y,
+  CHUNK_CELLS,
   VIEW_WIDTH,
   WORLD_CHUNKS_X,
   WORLD_WIDTH,
@@ -15,14 +15,15 @@ import {
 import type { GameState } from "../game/GameState";
 import { QUALITY_PRESETS, type QualityId } from "../game/quality";
 import type { HighScore } from "../platform/types";
+import { isOreExposedAt } from "../terrain/blocking";
 import { packChunkKey } from "../terrain/TerrainWorld";
 import { materialPaint } from "../terrain/materials";
 import {
+  LABELS,
   hitButton,
-  layoutDigButtons,
-  layoutMenuButtons,
-  layoutQualityButtons,
-  layoutToggleButtons,
+  layoutScreen,
+  type LayoutFlags,
+  type ScreenLayout,
   type UiButton,
   type ViewLayout,
 } from "../ui/layout";
@@ -38,6 +39,16 @@ export {
   viewToWorld,
   layoutMenuButtons as layoutButtons,
 } from "../ui/layout";
+
+function flagsOf(state: GameState): LayoutFlags {
+  return {
+    quality: state.quality,
+    sfxOn: state.sfxOn,
+    hapticsOn: state.hapticsOn,
+    showPerf: state.showPerf,
+    debugCollision: state.debugCollision,
+  };
+}
 
 function roundRect(
   ctx: CanvasRenderingContext2D,
@@ -59,24 +70,13 @@ function roundRect(
 
 function drawSky(ctx: CanvasRenderingContext2D, camY: number, viewHeight: number): void {
   const skyBottom = SURFACE_Y - camY;
-  const grad = ctx.createLinearGradient(0, -camY, 0, skyBottom + 80);
-  grad.addColorStop(0, "#151028");
-  grad.addColorStop(0.45, "#3a2a4a");
-  grad.addColorStop(0.8, "#c9844a");
-  grad.addColorStop(1, "#e8c07a");
-  ctx.fillStyle = grad;
+  ctx.fillStyle = "#141218";
   ctx.fillRect(0, 0, VIEW_WIDTH, viewHeight);
-
-  ctx.fillStyle = "#2a1810";
-  ctx.beginPath();
-  ctx.moveTo(0, skyBottom + 40);
-  for (let x = 0; x <= VIEW_WIDTH; x += 16) {
-    const h = Math.sin(x * 0.02) * 18 + Math.sin(x * 0.05 + 1) * 8;
-    ctx.lineTo(x, skyBottom - 20 + h);
-  }
-  ctx.lineTo(VIEW_WIDTH, viewHeight);
-  ctx.lineTo(0, viewHeight);
-  ctx.fill();
+  ctx.fillStyle = "#2a2420";
+  const y = Math.max(0, skyBottom - 80);
+  ctx.fillRect(0, y, VIEW_WIDTH, Math.max(0, skyBottom + 40 - y));
+  ctx.fillStyle = "#1a100c";
+  ctx.fillRect(0, skyBottom + 20, VIEW_WIDTH, viewHeight);
 }
 
 function drawButton(
@@ -85,18 +85,22 @@ function drawButton(
   hover: boolean,
   pressed = false,
   current = false,
+  primary = false,
 ): void {
   ctx.save();
-  roundRect(ctx, b.x, b.y, b.w, b.h, 14);
-  if (pressed) ctx.fillStyle = "#fff0a8";
-  else if (current || hover) ctx.fillStyle = "#f0c45a";
-  else ctx.fillStyle = "#e2b34a";
+  roundRect(ctx, b.x, b.y, b.w, b.h, 6);
+  if (pressed) ctx.fillStyle = "#c9a24a";
+  else if (current) ctx.fillStyle = "#3a3428";
+  else if (primary) ctx.fillStyle = "#c9a24a";
+  else if (hover) ctx.fillStyle = "#2e2a22";
+  else ctx.fillStyle = "#221f1a";
   ctx.fill();
-  ctx.strokeStyle = pressed ? "#fff" : "#6a4a12";
-  ctx.lineWidth = pressed ? 3 : 2;
+  ctx.strokeStyle = pressed || current || primary ? "#e0c37a" : "#6a624e";
+  ctx.lineWidth = current || primary ? 1.6 : 1;
   ctx.stroke();
-  ctx.fillStyle = "#2a1a08";
-  ctx.font = "700 20px Trebuchet MS, Segoe UI, sans-serif";
+  ctx.fillStyle = primary || pressed ? "#16130e" : "#e6e0d4";
+  const size = b.h >= 56 ? 20 : b.h >= 48 ? 17 : 15;
+  ctx.font = `600 ${size}px Trebuchet MS, Segoe UI, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1);
@@ -115,38 +119,44 @@ function qualityIdFromButton(id: string): QualityId | null {
   return null;
 }
 
-export function renderGame(
+function applyViewTransform(
+  ctx: CanvasRenderingContext2D,
+  layout: ViewLayout,
+  dpr: number,
+): void {
+  const { scale, ox, oy } = layout;
+  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+  ctx.beginPath();
+  ctx.rect(0, 0, VIEW_WIDTH, layout.viewHeight);
+  ctx.clip();
+}
+
+/** World pass: terrain, miner, particles. Uses peekChunk only — never generates. */
+export function renderWorld(
   ctx: CanvasRenderingContext2D,
   state: GameState,
   layout: ViewLayout,
-  hoverId: string | null,
-  highScore: HighScore | null,
+  dpr: number,
 ): void {
   const preset = QUALITY_PRESETS[state.quality];
   setPixelsPerCell(preset.pixelsPerCell);
   state.particles.cap = preset.particles;
 
-  const { scale, ox, oy } = layout;
   const viewH = layout.viewHeight;
-  const dpr = state.uiPixelRatio || state.pixelRatio;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  ctx.fillStyle = "#0c0907";
+  ctx.fillStyle = "#12110f";
   ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-
-  ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
-  ctx.beginPath();
-  ctx.rect(0, 0, VIEW_WIDTH, viewH);
-  ctx.clip();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
+  applyViewTransform(ctx, layout, dpr);
+  ctx.imageSmoothingEnabled = preset.id === "high";
+  ctx.imageSmoothingQuality = preset.id === "high" ? "high" : "low";
 
   drawSky(ctx, state.cameraY, viewH);
 
   ctx.save();
   ctx.translate(-state.cameraX, -state.cameraY);
 
-  ctx.fillStyle = "#1a100c";
+  ctx.fillStyle = "#16110d";
   ctx.fillRect(0, SURFACE_Y - 40, WORLD_WIDTH, 20000);
 
   const minCx = Math.max(0, Math.floor(state.cameraX / CHUNK_SIZE) - 1);
@@ -164,19 +174,22 @@ export function renderGame(
       if (!chunk) continue;
       const canvas = getChunkCanvas(state.world, chunk);
       if (canvas) {
-        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingEnabled = preset.id === "high";
         ctx.drawImage(canvas, cx * CHUNK_SIZE, cy * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE);
       }
       for (const pack of chunk.ores) {
         const lx = pack & 0xff;
         const ly = (pack >> 8) & 0xff;
         const cell = pack >> 16;
-        const x = (chunk.cx * CHUNK_CELLS + lx + 0.5) * CELL;
-        const y = (chunk.cy * CHUNK_CELLS + ly + 0.5) * CELL;
+        const gi = chunk.cx * CHUNK_CELLS + lx;
+        const gj = chunk.cy * CHUNK_CELLS + ly;
+        if (!isOreExposedAt(state.world, gi, gj, true)) continue;
+        const x = (gi + 0.5) * CELL;
+        const y = (gj + 0.5) * CELL;
         const paint = materialPaint(cell);
         if (preset.orePulse && paint.glow) {
           ctx.save();
-          ctx.globalAlpha = 0.22 + 0.2 * pulse;
+          ctx.globalAlpha = 0.2 + 0.18 * pulse;
           ctx.fillStyle = paint.glow;
           ctx.beginPath();
           ctx.arc(x, y, CELL * 1.15, 0, Math.PI * 2);
@@ -201,276 +214,321 @@ export function renderGame(
     }
   }
 
-  if (state.phase === "playing" || state.phase === "paused") {
-    drawDigSector(
-      ctx,
-      state.miner,
-      DIG_RANGE,
-      DIG_HALF_ANGLE,
-      state.digActive,
-      state.digBlocked,
-    );
-    if (state.phase === "playing" && state.hasReticle) {
-      drawReticle(ctx, state.reticleX, state.reticleY, state.digBlocked);
+  if (state.phase === "playing" || state.phase === "paused" || state.phase === "settings") {
+    if (state.phase === "playing" || state.phase === "paused") {
+      drawDigSector(
+        ctx,
+        state.miner,
+        DIG_RANGE,
+        DIG_HALF_ANGLE,
+        state.digActive,
+        state.digBlocked,
+      );
+      if (state.phase === "playing" && state.hasReticle) {
+        drawReticle(ctx, state.reticleX, state.reticleY, state.digBlocked);
+      }
     }
   }
 
   state.particles.draw(ctx);
-  if (state.phase !== "title") {
+  const showMiner = state.phase !== "title" && !(state.phase === "settings" && state.settingsFrom === "title");
+  if (showMiner) {
     drawMiner(ctx, state.miner, state.phase === "playing" && !state.energy.isDepleted());
   }
 
-  ctx.restore();
-
-  const g = ctx.createLinearGradient(0, 0, 0, viewH);
-  g.addColorStop(0, "rgba(0,0,0,0.12)");
-  g.addColorStop(0.6, "rgba(0,0,0,0)");
-  g.addColorStop(1, "rgba(0,0,0,0.22)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, VIEW_WIDTH, viewH);
-
-  if (state.phase === "playing" || state.phase === "paused") {
-    drawHud(ctx, state);
+  if (state.debugCollision && state.phase !== "title") {
+    drawCollisionDebug(ctx, state);
   }
 
-  const menu = layoutMenuButtons(state.phase, viewH, state.safeView);
-  if (state.phase === "title") drawTitle(ctx, highScore, viewH);
-  if (state.phase === "paused") drawOverlayCard(ctx, "PAUSED", "The earth can wait.", viewH);
-  if (state.phase === "gameover") drawGameOver(ctx, state, highScore, viewH);
+  ctx.restore();
+}
+
+function drawCollisionDebug(ctx: CanvasRenderingContext2D, state: GameState): void {
+  ctx.save();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(80, 220, 255, 0.9)";
+  for (const s of state.lastContour) {
+    ctx.beginPath();
+    ctx.moveTo(s.ax, s.ay);
+    ctx.lineTo(s.bx, s.by);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = "rgba(255, 80, 80, 0.95)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(state.miner.x, state.miner.y, state.miner.radius, 0, Math.PI * 2);
+  ctx.stroke();
+  for (const c of state.lastContacts) {
+    ctx.fillStyle = "rgba(255, 220, 60, 0.95)";
+    ctx.beginPath();
+    ctx.arc(c.px, c.py, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(120, 255, 90, 0.95)";
+    ctx.beginPath();
+    ctx.moveTo(c.px, c.py);
+    ctx.lineTo(c.px + c.nx * 14, c.py + c.ny * 14);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** UI pass: HUD, menus, dig buttons. Drawn at a sharper DPR than the world. */
+export function renderUi(
+  ctx: CanvasRenderingContext2D,
+  state: GameState,
+  layout: ViewLayout,
+  hoverId: string | null,
+  highScore: HighScore | null,
+  dpr: number,
+  opts: { clear?: boolean } = {},
+): void {
+  const viewH = layout.viewHeight;
+  if (opts.clear !== false) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  }
+  ctx.save();
+  applyViewTransform(ctx, layout, dpr);
+
+  const screen = layoutScreen(state.phase, viewH, state.safeView, flagsOf(state));
+
+  if (state.phase === "playing") drawHud(ctx, state, screen);
+
+  if (state.phase === "title") drawTitle(ctx, highScore, screen);
+  if (state.phase === "paused") drawSimplePanel(ctx, screen, LABELS.paused, "地层还在。");
+  if (state.phase === "settings") drawSimplePanel(ctx, screen, LABELS.settings, LABELS.quality);
+  if (state.phase === "gameover") drawGameOver(ctx, state, highScore, screen);
 
   if (state.phase === "playing") {
-    const pause = menu[0]!;
-    ctx.save();
-    roundRect(ctx, pause.x, pause.y, pause.w, pause.h, 10);
-    ctx.fillStyle = "rgba(20, 14, 10, 0.55)";
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 230, 180, 0.7)";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.fillStyle = "#f4e3c3";
-    ctx.fillRect(pause.x + 16, pause.y + 12, 6, 24);
-    ctx.fillRect(pause.x + 26, pause.y + 12, 6, 24);
-    ctx.restore();
-
-    const digs = layoutDigButtons(viewH, state.safeView);
-    for (const b of digs) {
-      const pressed =
-        (b.id === "dig-left" && state.heldLeft) ||
-        (b.id === "dig-forward" && state.heldForward) ||
-        (b.id === "dig-right" && state.heldRight);
-      drawHoldButton(ctx, b, pressed);
+    for (const b of screen.buttons) {
+      if (b.id === "pause") {
+        drawPauseGlyph(ctx, b);
+      } else {
+        const pressed =
+          (b.id === "dig-left" && state.heldLeft) ||
+          (b.id === "dig-forward" && state.heldForward) ||
+          (b.id === "dig-right" && state.heldRight);
+        drawHoldButton(ctx, b, pressed);
+      }
     }
   } else {
-    for (const b of menu) drawButton(ctx, b, hoverId === b.id);
-  }
-
-  if (state.phase === "paused" || state.phase === "title") {
-    for (const b of layoutQualityButtons(viewH, state.safeView, state.quality)) {
+    for (const b of screen.buttons) {
       const qid = qualityIdFromButton(b.id);
-      drawButton(ctx, b, hoverId === b.id, false, qid === state.quality);
-    }
-    for (const b of layoutToggleButtons(viewH, state.phase)) {
-      const on = b.id === "perf-toggle" ? state.showPerf : state.sfxOn;
-      const labeled = { ...b, label: on ? `${b.label}  ON` : `${b.label}  OFF` };
-      drawButton(ctx, labeled, hoverId === b.id, false, on);
+      const current =
+        (qid !== null && qid === state.quality) ||
+        (b.id === "perf-toggle" && state.showPerf) ||
+        (b.id === "sfx-toggle" && state.sfxOn) ||
+        (b.id === "haptics-toggle" && state.hapticsOn) ||
+        (b.id === "debug-toggle" && state.debugCollision);
+      const primary = b.id === "play" || b.id === "again" || b.id === "resume";
+      drawButton(ctx, b, hoverId === b.id, false, current, primary);
     }
   }
 
   if (state.phase === "playing" && state.hintTime > 0) {
-    const digs = layoutDigButtons(viewH, state.safeView);
-    const top = digs[0] ? digs[0].y - 64 : viewH - 140;
+    const digs = screen.buttons.filter((b) => b.id.startsWith("dig-"));
+    const top = digs[0] ? digs[0].y - 52 : viewH - 140;
     ctx.save();
     ctx.globalAlpha = Math.min(1, state.hintTime);
-    ctx.fillStyle = "rgba(20, 12, 8, 0.62)";
-    roundRect(ctx, 24, top, VIEW_WIDTH - 48, 54, 12);
+    ctx.fillStyle = "rgba(16, 14, 12, 0.82)";
+    roundRect(ctx, 24, top, VIEW_WIDTH - 48, 40, 6);
     ctx.fill();
-    ctx.fillStyle = "#f7e7c6";
-    ctx.font = "600 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.strokeStyle = "#6a624e";
+    ctx.stroke();
+    ctx.fillStyle = "#e6e0d4";
+    ctx.font = "600 13px Trebuchet MS, Segoe UI, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Swipe the beam, or hold 左挖 / 前挖 / 右挖", VIEW_WIDTH / 2, top + 27);
+    ctx.fillText(LABELS.digHint, VIEW_WIDTH / 2, top + 20);
     ctx.restore();
   }
 
   if (state.phase === "playing" && state.invalidHint > 0) {
     ctx.save();
     ctx.globalAlpha = Math.min(1, state.invalidHint * 2);
-    ctx.fillStyle = "rgba(80, 16, 12, 0.8)";
-    const y = 110 + state.safeView.top;
-    roundRect(ctx, 50, y, VIEW_WIDTH - 100, 36, 10);
+    ctx.fillStyle = "rgba(50, 16, 12, 0.88)";
+    const y = (screen.hud?.box.y ?? 16) + 60;
+    roundRect(ctx, 50, y, VIEW_WIDTH - 100, 32, 6);
     ctx.fill();
     ctx.fillStyle = "#ffd0c0";
-    ctx.font = "700 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.font = "600 13px Trebuchet MS, Segoe UI, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      state.energy.isDepleted() ? "No energy" : "Dig inside the lamp beam",
-      VIEW_WIDTH / 2,
-      y + 18,
-    );
+    ctx.fillText(state.energy.isDepleted() ? LABELS.noEnergy : LABELS.digBlocked, VIEW_WIDTH / 2, y + 16);
     ctx.restore();
   }
 
-  if (state.showPerf) drawPerfHud(ctx, state);
+  if (state.showPerf) drawPerfHud(ctx, state, screen);
+  ctx.restore();
+}
+
+/**
+ * Composite helper for callers that only have one context (tests, simple previews).
+ * The live page should render the world at world DPR and the UI at UI DPR.
+ */
+export function renderGame(
+  ctx: CanvasRenderingContext2D,
+  state: GameState,
+  layout: ViewLayout,
+  hoverId: string | null,
+  highScore: HighScore | null,
+): void {
+  const dpr = state.uiPixelRatio || state.pixelRatio || 1;
+  renderWorld(ctx, state, layout, state.pixelRatio || dpr);
+  renderUi(ctx, state, layout, hoverId, highScore, dpr, { clear: false });
+}
+
+function drawPauseGlyph(ctx: CanvasRenderingContext2D, b: UiButton): void {
+  ctx.save();
+  roundRect(ctx, b.x, b.y, b.w, b.h, 6);
+  ctx.fillStyle = "rgba(18, 16, 14, 0.72)";
+  ctx.fill();
+  ctx.strokeStyle = "#8a7a55";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = "#e6e0d4";
+  const gx = 7;
+  const gy = 10;
+  ctx.fillRect(b.x + gx + 4, b.y + gy, 5, b.h - gy * 2);
+  ctx.fillRect(b.x + b.w - gx - 9, b.y + gy, 5, b.h - gy * 2);
+  ctx.restore();
 }
 
 function drawHoldButton(ctx: CanvasRenderingContext2D, b: UiButton, pressed: boolean): void {
   ctx.save();
-  roundRect(ctx, b.x, b.y, b.w, b.h, 16);
-  ctx.fillStyle = pressed ? "rgba(255, 230, 140, 0.92)" : "rgba(28, 18, 12, 0.72)";
+  roundRect(ctx, b.x, b.y, b.w, b.h, 6);
+  ctx.fillStyle = pressed ? "#c9a24a" : "rgba(20, 18, 16, 0.82)";
   ctx.fill();
-  ctx.strokeStyle = pressed ? "#fff4c2" : "rgba(255, 230, 180, 0.7)";
-  ctx.lineWidth = pressed ? 3 : 2;
+  ctx.strokeStyle = pressed ? "#e0c37a" : "#8a7a55";
+  ctx.lineWidth = pressed ? 2 : 1.2;
   ctx.stroke();
-  ctx.fillStyle = pressed ? "#2a1a08" : "#f7e7c6";
-  ctx.font = "700 22px Trebuchet MS, Segoe UI, sans-serif";
+  ctx.fillStyle = pressed ? "#16130e" : "#e6e0d4";
+  ctx.font = "600 22px Trebuchet MS, Segoe UI, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 1);
   ctx.restore();
 }
 
-function drawHud(ctx: CanvasRenderingContext2D, state: GameState): void {
+function drawHud(ctx: CanvasRenderingContext2D, state: GameState, screen: ScreenLayout): void {
+  const hud = screen.hud;
+  if (!hud) return;
   const energy = state.energy.energy;
   const ratio = energy / state.energy.max;
-  const x = 16 + state.safeView.left;
-  const y = 18 + state.safeView.top;
-  const w = 210;
-  const h = 18;
+  const { box, energy: bar } = hud;
 
   ctx.save();
-  ctx.fillStyle = "rgba(16, 10, 8, 0.55)";
-  roundRect(ctx, x - 6, y - 8, w + 12, 86, 12);
+  ctx.fillStyle = "rgba(14, 12, 10, 0.72)";
+  roundRect(ctx, box.x, box.y, box.w, box.h, 6);
   ctx.fill();
 
-  ctx.fillStyle = "#f4e3c3";
-  ctx.font = "700 11px Trebuchet MS, Segoe UI, sans-serif";
+  ctx.fillStyle = "#b8b09f";
+  ctx.font = "600 10px Trebuchet MS, Segoe UI, sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.fillText("ENERGY", x, y - 2);
+  ctx.fillText(LABELS.energy, bar.x, bar.y - 3);
 
-  roundRect(ctx, x, y + 4, w, h, 8);
-  ctx.fillStyle = "#2a1c14";
+  roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 3);
+  ctx.fillStyle = "#1c1914";
   ctx.fill();
-  const fillW = Math.max(0, w * ratio);
+  const fillW = Math.max(0, bar.w * ratio);
   if (fillW > 0) {
-    const bar = ctx.createLinearGradient(x, 0, x + w, 0);
-    if (ratio < 0.22) {
-      bar.addColorStop(0, "#c84a32");
-      bar.addColorStop(1, "#e09040");
-    } else {
-      bar.addColorStop(0, "#e0b03a");
-      bar.addColorStop(1, "#7ac86a");
-    }
-    ctx.fillStyle = bar;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(x, y + 4, fillW, h);
-    ctx.clip();
-    roundRect(ctx, x, y + 4, w, h, 8);
-    ctx.fill();
-    ctx.restore();
+    ctx.fillStyle = ratio < 0.22 ? "#c84a32" : "#7aaf5a";
+    ctx.fillRect(bar.x, bar.y, fillW, bar.h);
   }
-  ctx.strokeStyle = "rgba(255, 230, 180, 0.45)";
+  ctx.strokeStyle = "#6a624e";
   ctx.lineWidth = 1;
-  roundRect(ctx, x, y + 4, w, h, 8);
+  roundRect(ctx, bar.x, bar.y, bar.w, bar.h, 3);
   ctx.stroke();
 
-  if (state.energy.isDepleted()) {
-    ctx.fillStyle = "rgba(255, 120, 80, 0.85)";
-    ctx.font = "700 10px Trebuchet MS, Segoe UI, sans-serif";
-    ctx.fillText("NO ENERGY", x + w - 68, y - 2);
-  }
-
-  ctx.fillStyle = "#f4e3c3";
-  ctx.font = "700 16px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText(`DEPTH  ${formatDepth(state.depthMeters)}`, x, y + 42);
-  ctx.fillText(`SCORE  ${state.energy.score}`, x, y + 64);
+  ctx.fillStyle = "#e6e0d4";
+  ctx.font = "600 13px Trebuchet MS, Segoe UI, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`${LABELS.depth}  ${formatDepth(state.depthMeters)}`, hud.depth.x, hud.depth.y);
+  ctx.fillText(`${LABELS.score}  ${state.energy.score}`, hud.score.x, hud.score.y);
   ctx.restore();
 }
 
-function drawPerfHud(ctx: CanvasRenderingContext2D, state: GameState): void {
+function drawPerfHud(ctx: CanvasRenderingContext2D, state: GameState, screen: ScreenLayout): void {
   const p = state.perf;
-  const x = 16 + state.safeView.left;
-  const y = 118 + state.safeView.top;
+  const x = screen.content.x;
+  const y = (screen.hud?.box.y ?? screen.content.y) + 60;
   ctx.save();
-  ctx.fillStyle = "rgba(8, 6, 4, 0.72)";
-  roundRect(ctx, x - 4, y - 4, 220, 118, 8);
+  ctx.fillStyle = "rgba(8, 8, 8, 0.82)";
+  roundRect(ctx, x, y, 250, 118, 6);
   ctx.fill();
+  ctx.strokeStyle = "#3a3830";
+  ctx.stroke();
   ctx.fillStyle = "#b8f0c0";
   ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   const lines = [
-    `FPS ${p.fps.toFixed(1)}   frame ${p.frameMs.toFixed(2)} ms`,
-    `phys ${p.physicsMs.toFixed(2)} ms   rend ${p.renderMs.toFixed(2)} ms`,
-    `map  ${p.mapGenMs.toFixed(2)} ms`,
+    `FPS ${p.fps.toFixed(1)}   present ${p.frameMs.toFixed(2)} ms`,
+    `cpu ${p.cpuMs.toFixed(2)} ms   phys ${p.physicsMs.toFixed(2)} ms`,
+    `rend ${p.renderMs.toFixed(2)} ms   map ${p.mapGenMs.toFixed(2)} ms`,
     `chunks ${p.chunkCount}   contours ${p.contourRebuilds}`,
+    `world dpr ${state.pixelRatio.toFixed(2)}   ui dpr ${state.uiPixelRatio.toFixed(2)}`,
     `quality ${QUALITY_PRESETS[state.quality].label}`,
   ];
-  lines.forEach((line, i) => ctx.fillText(line, x, y + i * 22));
+  lines.forEach((line, i) => ctx.fillText(line, x + 8, y + 8 + i * 18));
   ctx.restore();
 }
 
-function drawTitle(ctx: CanvasRenderingContext2D, highScore: HighScore | null, viewH: number): void {
+function drawTitle(ctx: CanvasRenderingContext2D, highScore: HighScore | null, screen: ScreenLayout): void {
   ctx.save();
-  ctx.fillStyle = "rgba(10, 6, 4, 0.28)";
-  ctx.fillRect(0, 0, VIEW_WIDTH, viewH);
-
-  ctx.fillStyle = "#f4e3c3";
+  ctx.fillStyle = "rgba(10, 9, 8, 0.35)";
+  ctx.fillRect(0, 0, VIEW_WIDTH, screen.content.y + screen.content.h + 32);
   ctx.textAlign = "center";
-  ctx.font = "700 18px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText("A PHYSICS MINING GAME", VIEW_WIDTH / 2, 210);
-
-  ctx.font = "800 52px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillStyle = "#f2c85a";
-  ctx.fillText(GAME_TITLE, VIEW_WIDTH / 2, 272);
-  ctx.font = "600 15px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillStyle = "#e8d2a8";
-  ctx.fillText("Dig to move. Gravity does the rest.", VIEW_WIDTH / 2, 312);
-
-  if (highScore && highScore.score > 0) {
-    ctx.fillStyle = "#f4e3c3";
-    ctx.font = "600 16px Trebuchet MS, Segoe UI, sans-serif";
-    ctx.fillText(
-      `Best  ${highScore.score}  /  ${Math.floor(highScore.depth)} m`,
-      VIEW_WIDTH / 2,
-      500,
-    );
+  if (screen.tagline) {
+    ctx.font = "600 13px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "#b8b09f";
+    ctx.fillText("PHYSICS MINING", screen.tagline.x, screen.tagline.y);
   }
-
-  ctx.font = "600 12px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillStyle = "rgba(244, 227, 195, 0.8)";
-  ctx.fillText(CREDIT_LINE, VIEW_WIDTH / 2, viewH - 64);
-  ctx.font = "500 11px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillStyle = "rgba(244, 227, 195, 0.5)";
-  ctx.fillText(STUDIO_CREDIT, VIEW_WIDTH / 2, viewH - 44);
+  if (screen.title) {
+    ctx.font = "800 48px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "#e6d3a0";
+    ctx.fillText(GAME_TITLE, screen.title.x, screen.title.y);
+  }
+  if (screen.subtitle) {
+    ctx.font = "500 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "#c8c0b0";
+    ctx.fillText("挖掘即移动，重力完成其余。", screen.subtitle.x, screen.subtitle.y);
+  }
+  if (screen.highScore && highScore && highScore.score > 0) {
+    ctx.font = "600 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "#e6e0d4";
+    ctx.fillText(`最高纪录  ${highScore.score}  /  ${Math.floor(highScore.depth)} m`, screen.highScore.x, screen.highScore.y);
+  }
+  if (screen.credits) {
+    ctx.font = "500 11px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "rgba(198, 192, 176, 0.75)";
+    ctx.fillText(CREDIT_LINE, screen.credits.x, screen.credits.y);
+  }
+  if (screen.studio) {
+    ctx.font = "500 10px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillStyle = "rgba(198, 192, 176, 0.5)";
+    ctx.fillText(STUDIO_CREDIT, screen.studio.x, screen.studio.y);
+  }
   ctx.restore();
 }
 
-function drawOverlayCard(
-  ctx: CanvasRenderingContext2D,
-  title: string,
-  sub: string,
-  viewH: number,
-): void {
+function drawSimplePanel(ctx: CanvasRenderingContext2D, screen: ScreenLayout, title: string, sub: string): void {
   ctx.save();
-  ctx.fillStyle = "rgba(8, 5, 3, 0.55)";
-  ctx.fillRect(0, 0, VIEW_WIDTH, viewH);
-  const top = Math.max(80, viewH * 0.22);
-  roundRect(ctx, 40, top, VIEW_WIDTH - 80, Math.min(420, viewH * 0.58), 18);
-  ctx.fillStyle = "rgba(28, 18, 12, 0.94)";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(242, 200, 90, 0.55)";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = "#f2c85a";
-  ctx.font = "800 32px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText(title, VIEW_WIDTH / 2, top + 70);
-  ctx.fillStyle = "#e8d2a8";
-  ctx.font = "600 15px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText(sub, VIEW_WIDTH / 2, top + 104);
+  ctx.fillStyle = "rgba(8, 7, 6, 0.62)";
+  ctx.fillRect(0, 0, VIEW_WIDTH, screen.content.y + screen.content.h + 32);
+  if (screen.title) {
+    ctx.fillStyle = "#e6d3a0";
+    ctx.font = "700 28px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(title, screen.title.x, screen.title.y);
+  }
+  if (screen.subtitle) {
+    ctx.fillStyle = "#c8c0b0";
+    ctx.font = "500 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(sub, screen.subtitle.x, screen.subtitle.y);
+  }
   ctx.restore();
 }
 
@@ -478,49 +536,43 @@ function drawGameOver(
   ctx: CanvasRenderingContext2D,
   state: GameState,
   highScore: HighScore | null,
-  viewH: number,
+  screen: ScreenLayout,
 ): void {
   ctx.save();
-  ctx.fillStyle = "rgba(8, 5, 3, 0.58)";
-  ctx.fillRect(0, 0, VIEW_WIDTH, viewH);
-  const top = Math.max(80, viewH * 0.18);
-  roundRect(ctx, 32, top, VIEW_WIDTH - 64, Math.min(440, viewH * 0.62), 18);
-  ctx.fillStyle = "rgba(28, 18, 12, 0.95)";
-  ctx.fill();
-  ctx.strokeStyle = "rgba(242, 200, 90, 0.55)";
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
+  ctx.fillStyle = "rgba(8, 7, 6, 0.66)";
+  ctx.fillRect(0, 0, VIEW_WIDTH, screen.content.y + screen.content.h + 32);
   ctx.textAlign = "center";
-  ctx.fillStyle = "#f2c85a";
-  ctx.font = "800 34px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText("GAME OVER", VIEW_WIDTH / 2, top + 70);
-  ctx.fillStyle = "#e8d2a8";
-  ctx.font = "600 15px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText("Energy gone. The vein goes on.", VIEW_WIDTH / 2, top + 104);
-
-  ctx.font = "700 20px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillStyle = "#f4e3c3";
-  ctx.fillText(`Score   ${state.energy.score}`, VIEW_WIDTH / 2, top + 170);
-  ctx.fillText(`Depth   ${formatDepth(state.depthMeters)}`, VIEW_WIDTH / 2, top + 206);
-
-  const isBest =
-    !!highScore &&
-    highScore.score === state.energy.score &&
-    state.energy.score > 0 &&
-    state.newBest;
-  if (isBest) {
-    ctx.fillStyle = "#f0c45a";
-    ctx.font = "800 18px Trebuchet MS, Segoe UI, sans-serif";
-    ctx.fillText("NEW BEST", VIEW_WIDTH / 2, top + 252);
-  } else if (highScore && highScore.score > 0) {
-    ctx.fillStyle = "rgba(244, 227, 195, 0.8)";
-    ctx.font = "600 14px Trebuchet MS, Segoe UI, sans-serif";
-    ctx.fillText(`Best  ${highScore.score}`, VIEW_WIDTH / 2, top + 252);
+  if (screen.title) {
+    ctx.fillStyle = "#e6d3a0";
+    ctx.font = "700 28px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillText(LABELS.gameover, screen.title.x, screen.title.y);
   }
-
-  ctx.fillStyle = "rgba(244, 227, 195, 0.55)";
-  ctx.font = "500 12px Trebuchet MS, Segoe UI, sans-serif";
-  ctx.fillText(CREDIT_LINE, VIEW_WIDTH / 2, top + 300);
+  if (screen.subtitle) {
+    ctx.fillStyle = "#c8c0b0";
+    ctx.font = "500 14px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillText("ENERGY GONE", screen.subtitle.x, screen.subtitle.y);
+    ctx.fillStyle = "#e6e0d4";
+    ctx.font = "600 16px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillText(`${LABELS.score}  ${state.energy.score}`, screen.subtitle.x, screen.subtitle.y + 48);
+    ctx.fillText(`${LABELS.depth}  ${formatDepth(state.depthMeters)}`, screen.subtitle.x, screen.subtitle.y + 76);
+  }
+  if (screen.highScore) {
+    const isBest =
+      !!highScore && highScore.score === state.energy.score && state.energy.score > 0 && state.newBest;
+    if (isBest) {
+      ctx.fillStyle = "#e0c37a";
+      ctx.font = "700 16px Trebuchet MS, Segoe UI, sans-serif";
+      ctx.fillText("新纪录", screen.highScore.x, screen.highScore.y);
+    } else if (highScore && highScore.score > 0) {
+      ctx.fillStyle = "rgba(230, 224, 212, 0.8)";
+      ctx.font = "500 14px Trebuchet MS, Segoe UI, sans-serif";
+      ctx.fillText(`最高纪录  ${highScore.score}`, screen.highScore.x, screen.highScore.y);
+    }
+  }
+  if (screen.credits) {
+    ctx.fillStyle = "rgba(198, 192, 176, 0.6)";
+    ctx.font = "500 11px Trebuchet MS, Segoe UI, sans-serif";
+    ctx.fillText(CREDIT_LINE, screen.credits.x, screen.credits.y);
+  }
   ctx.restore();
 }

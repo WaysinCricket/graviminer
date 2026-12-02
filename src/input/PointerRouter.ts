@@ -11,6 +11,8 @@ export interface PointerState {
   role: PointerRole;
   viewX: number;
   viewY: number;
+  /** Interactive button id captured on down; required to match on up for a click. */
+  buttonId?: string;
 }
 
 /**
@@ -32,8 +34,14 @@ export class PointerRouter {
     return [...this.pointers.values()];
   }
 
-  down(id: number, viewX: number, viewY: number, role: PointerRole): PointerState {
-    const p: PointerState = { id, role, viewX, viewY };
+  down(
+    id: number,
+    viewX: number,
+    viewY: number,
+    role: PointerRole,
+    buttonId?: string,
+  ): PointerState {
+    const p: PointerState = { id, role, viewX, viewY, buttonId };
     this.pointers.set(id, p);
     return p;
   }

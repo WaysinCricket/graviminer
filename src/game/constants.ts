@@ -39,8 +39,17 @@ export const CORRECTION_PERCENT = 0.8;
 export const DIG_RANGE = 90;
 export const DIG_HALF_ANGLE = (42 * Math.PI) / 180;
 export const DIG_BRUSH = 13;
+/** Button tunnels are wide enough for the miner to fall through. */
+export const DIG_TUNNEL_RADIUS = MINER_RADIUS + CELL;
 /** Cells carved per second while digging; independent of display FPS. */
 export const DIG_CELLS_PER_SECOND = 70;
+/** Max unused cells banked while no dig input is held. */
+export const DIG_BUDGET_IDLE_CAP = 3;
+/** Max unused cells banked while a dig input is held. */
+export const DIG_BUDGET_ACTIVE_CAP = 14;
+
+export const DEBRIS_MAX_SIZE = 8;
+export const DEBRIS_SEARCH_CAP = 20;
 
 export const ENERGY_MAX = 100;
 export const ENERGY_GRACE = 2.4;
@@ -57,6 +66,8 @@ export const HIGH_SCORE_KEY = "graviminer-highscore";
 export const QUALITY_KEY = "graviminer-quality";
 export const PERF_HUD_KEY = "graviminer-perf-hud";
 export const SFX_KEY = "graviminer-sfx";
+export const HAPTICS_KEY = "graviminer-haptics";
+export const DEBUG_COLLISION_KEY = "graviminer-debug-collision";
 export const PARTICLE_CAP = 90;
 
 export const GAME_TITLE = "GRAVIMINER";

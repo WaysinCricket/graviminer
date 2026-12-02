@@ -6,7 +6,7 @@ A portrait casual physics mining game. You only dig. The miner is a rigid body �
 
 Live site (current `main`): **https://WaysinCricket.github.io/graviminer/**
 
-v0.2 work lives on the `v0.2-mobile-qol` branch and is meant to land via a PR, leaving `main` as the rollback. See [REPORT-v0.2.md](REPORT-v0.2.md).
+v0.3 work lives on the `v0.3-bedrock` branch and is meant to land via a PR onto `main`, leaving `main` as the rollback. See [REPORT-v0.3.md](REPORT-v0.3.md). v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
 
 ---
 
@@ -34,7 +34,7 @@ npm run preview
 ### Controls
 
 - **Swipe / mouse:** drag inside the lamp beam (the lit sector) to erase dirt. A reticle shows the dig point. If the camera moves while a finger is held still, the world point under that finger is updated so digging stays under the tip.
-- **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — dig left, forward, or right in the miner's local space (they rotate with the body). Hold; they are not a direct move / jump / rotate.
+- **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — search from the miner body edge near-to-far in that facing-bound direction and carve a continuous tunnel. Hold; they are not a direct move / jump / rotate.
 - You still cannot steer, jump, or rotate the miner directly. Dig under it, beside it, or — if it has rolled inverted — above it.
 - Touching ore with the body scores points and restores energy. Digging does not collect ore.
 - Energy is spent by digging. Dig rate is time-budgeted so 30 FPS and 60 FPS carve at the same speed. When energy hits zero you have a short grace window to roll onto ore; if you cannot, the run ends.
@@ -42,11 +42,12 @@ npm run preview
 
 ### Quality and extras
 
-- On the title and pause screens: **省电 / 均衡 / 高清**. UI stays sharp at every preset. `1` / `2` / `3` also set the preset.
-- Optional **PERF** HUD (also `F`): FPS, frame time, physics, render, map gen, chunk count, contour rebuilds.
-- Optional **SFX** (procedural, bundled, no paid samples) plus a short haptic pulse when the device supports it.
+- **设置** on the title and pause screens holds 画质 (**省电 / 均衡 / 高清**), 音效, 震动, 性能 (profiler), and 碰撞 (debug contours). `1` / `2` / `3` also set quality. `F` toggles the profiler, `D` toggles collision debug.
+- Quality caps the **world** canvas DPR; the UI pass stays sharper.
+- Optional profiler HUD: presentation FPS (rAF intervals), present/CPU/physics/render/map-gen times, chunk count, contour rebuilds, world and UI DPR.
+- Optional procedural SFX (bundled, no paid samples) and a separate vibration toggle.
 
-High score, quality, perf-HUD, and SFX prefs are stored in `localStorage`.
+High score, quality, profiler, SFX, haptics, and debug prefs are stored in `localStorage`.
 
 ## Architecture
 
@@ -77,7 +78,7 @@ Physics uses a fixed 120 Hz step, a speed cap, and several contact iterations so
 - Getting tightly wedged in a V-notch is damped and nudged; an extreme pinch can take a moment to settle.
 - Optional procedural SFX may stay silent until the browser grants audio after a tap. There is still no WeChat mini-game package — only the expanded adapter hook.
 - The title-screen preview is a carved hollow, not a full attract-mode demo.
-- Phone-frame-rate numbers were not measured in this tree; see REPORT-v0.2.md.
+- Phone-frame-rate numbers were not measured in this tree. Linux-box Chrome Canvas figures are in [REPORT-v0.3.md](REPORT-v0.3.md); they are not phone results.
 
 ## License
 

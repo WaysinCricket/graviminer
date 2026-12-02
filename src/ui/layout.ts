@@ -22,6 +22,8 @@ export type UiButtonId =
   | "restart"
   | "pause"
   | "again"
+  | "settings"
+  | "settings-back"
   | "dig-left"
   | "dig-forward"
   | "dig-right"
@@ -29,7 +31,9 @@ export type UiButtonId =
   | "quality-med"
   | "quality-high"
   | "perf-toggle"
-  | "sfx-toggle";
+  | "sfx-toggle"
+  | "haptics-toggle"
+  | "debug-toggle";
 
 export interface UiButton {
   id: UiButtonId;
@@ -39,6 +43,77 @@ export interface UiButton {
   h: number;
   label: string;
 }
+
+export interface LayoutBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface TextSlot {
+  x: number;
+  y: number;
+  align: "left" | "center" | "right";
+}
+
+export interface HudLayout {
+  box: LayoutBox;
+  energy: LayoutBox;
+  depth: TextSlot;
+  score: TextSlot;
+}
+
+export interface ScreenLayout {
+  content: LayoutBox;
+  buttons: UiButton[];
+  title?: TextSlot;
+  subtitle?: TextSlot;
+  tagline?: TextSlot;
+  highScore?: TextSlot;
+  credits?: TextSlot;
+  studio?: TextSlot;
+  hud?: HudLayout;
+}
+
+const PAD = 16;
+const GAP = 12;
+const COL_W = 248;
+const PRIMARY_H = 56;
+const SECONDARY_H = 48;
+const TOGGLE_H = 44;
+const DIG_H = 84;
+const PAUSE_SIZE = 44;
+const HUD_H = 52;
+
+export const LABELS = {
+  play: "开始游戏",
+  settings: "设置",
+  resume: "继续",
+  restart: "重新开始",
+  again: "再来一次",
+  back: "返回",
+  pause: "II",
+  digLeft: "左挖",
+  digForward: "前挖",
+  digRight: "右挖",
+  qualityLow: "省电",
+  qualityMed: "均衡",
+  qualityHigh: "高清",
+  quality: "画质",
+  sfx: "音效",
+  haptics: "震动",
+  perf: "性能",
+  debug: "碰撞",
+  energy: "能量",
+  depth: "深度",
+  score: "分数",
+  paused: "已暂停",
+  gameover: "能量耗尽",
+  noEnergy: "能量不足",
+  digHint: "滑动矿灯，或按住 左挖 / 前挖 / 右挖",
+  digBlocked: "在矿灯光束内挖掘",
+} as const;
 
 export function computeLayout(
   cssW: number,
@@ -71,6 +146,15 @@ export function computeLayout(
   };
 }
 
+export function contentBox(viewHeight: number, safeView: SafeArea, pad = PAD): LayoutBox {
+  return {
+    x: pad + safeView.left,
+    y: pad + safeView.top,
+    w: VIEW_WIDTH - pad * 2 - safeView.left - safeView.right,
+    h: viewHeight - pad * 2 - safeView.top - safeView.bottom,
+  };
+}
+
 export function cssToView(
   layout: ViewLayout,
   cssX: number,
@@ -78,8 +162,7 @@ export function cssToView(
 ): { x: number; y: number; inside: boolean } {
   const x = (cssX - layout.ox) / layout.scale;
   const y = (cssY - layout.oy) / layout.scale;
-  const inside =
-    x >= 0 && y >= 0 && x <= layout.viewWidth && y <= layout.viewHeight;
+  const inside = x >= 0 && y >= 0 && x <= layout.viewWidth && y <= layout.viewHeight;
   return { x, y, inside };
 }
 
@@ -100,86 +183,261 @@ export function hitButton(buttons: UiButton[], vx: number, vy: number): UiButton
   return null;
 }
 
+export function buttonsOverlap(a: UiButton, b: UiButton): boolean {
+  return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+}
+
+export function buttonInsideView(b: UiButton, viewHeight: number, slop = 0.5): boolean {
+  return b.x >= -slop && b.y >= -slop && b.x + b.w <= VIEW_WIDTH + slop && b.y + b.h <= viewHeight + slop;
+}
+
+function colWidth(area: LayoutBox): number {
+  return Math.min(COL_W, area.w);
+}
+
+function fitGap(areaH: number, heights: number[], preferred = GAP, minGap = 6): number {
+  if (heights.length <= 1) return preferred;
+  const sum = heights.reduce((a, b) => a + b, 0);
+  const leftover = areaH - sum;
+  const gap = leftover / (heights.length - 1);
+  if (gap >= preferred) return preferred;
+  return Math.max(minGap, gap);
+}
+
+/** Place a column of buttons from the bottom of `area` upward, horizontally centered. */
+export function columnFromBottom(
+  area: LayoutBox,
+  specs: { id: UiButtonId; label: string; h: number }[],
+  gap = GAP,
+  width = colWidth(area),
+): UiButton[] {
+  const heights = specs.map((s) => s.h);
+  const g = fitGap(area.h, heights, gap);
+  const buttons: UiButton[] = [];
+  let y = area.y + area.h;
+  for (let i = specs.length - 1; i >= 0; i--) {
+    const s = specs[i]!;
+    y -= s.h;
+    const x = area.x + (area.w - width) / 2;
+    buttons.push({ id: s.id, x, y, w: width, h: s.h, label: s.label });
+    y -= g;
+  }
+  buttons.reverse();
+  return buttons;
+}
+
+export function rowAt(
+  area: LayoutBox,
+  y: number,
+  specs: { id: UiButtonId; label: string }[],
+  h: number,
+  gap = 8,
+): UiButton[] {
+  const n = specs.length;
+  const g = gap;
+  const w = (area.w - g * (n - 1)) / n;
+  return specs.map((s, i) => ({
+    id: s.id,
+    x: area.x + i * (w + g),
+    y,
+    w,
+    h,
+    label: s.label,
+  }));
+}
+
 export function layoutDigButtons(viewHeight: number, safeView: SafeArea): UiButton[] {
-  const btnW = 114;
-  const btnH = 72;
-  const gap = 8;
-  const total = btnW * 3 + gap * 2;
-  let x = (VIEW_WIDTH - total) / 2;
-  const y = viewHeight - safeView.bottom - btnH - 14;
-  const ids: [UiButtonId, string][] = [
-    ["dig-left", "左挖"],
-    ["dig-forward", "前挖"],
-    ["dig-right", "右挖"],
+  const area = contentBox(viewHeight, safeView, 12);
+  const y = area.y + area.h - DIG_H;
+  return rowAt(
+    area,
+    y,
+    [
+      { id: "dig-left", label: LABELS.digLeft },
+      { id: "dig-forward", label: LABELS.digForward },
+      { id: "dig-right", label: LABELS.digRight },
+    ],
+    DIG_H,
+    10,
+  );
+}
+
+function onOff(label: string, on: boolean): string {
+  return on ? `${label}  开` : `${label}  关`;
+}
+
+export interface LayoutFlags {
+  quality: QualityId;
+  sfxOn: boolean;
+  hapticsOn: boolean;
+  showPerf: boolean;
+  debugCollision: boolean;
+}
+
+const defaultFlags: LayoutFlags = {
+  quality: "med",
+  sfxOn: true,
+  hapticsOn: true,
+  showPerf: false,
+  debugCollision: false,
+};
+
+export function layoutScreen(
+  phase: Phase,
+  viewHeight: number,
+  safeView: SafeArea,
+  flags: LayoutFlags = defaultFlags,
+): ScreenLayout {
+  const content = contentBox(viewHeight, safeView);
+  if (phase === "title") return layoutTitle(content, viewHeight);
+  if (phase === "settings") return layoutSettings(content, flags);
+  if (phase === "paused") return layoutPaused(content, viewHeight);
+  if (phase === "gameover") return layoutGameOver(content, viewHeight);
+  return layoutPlaying(content, viewHeight, safeView);
+}
+
+function layoutTitle(content: LayoutBox, _viewHeight: number): ScreenLayout {
+  const creditH = 36;
+  const buttonArea: LayoutBox = { ...content, h: Math.max(PRIMARY_H + SECONDARY_H + GAP, content.h - creditH) };
+  const buttons = columnFromBottom(buttonArea, [
+    { id: "play", label: LABELS.play, h: PRIMARY_H },
+    { id: "settings", label: LABELS.settings, h: SECONDARY_H },
+  ]);
+  const top = content.y;
+  const bottom = buttons[0] ? buttons[0].y - 20 : content.y + content.h * 0.5;
+  const mid = top + Math.max(40, (bottom - top) * 0.45);
+  const cx = VIEW_WIDTH / 2;
+  const creditY = content.y + content.h - 8;
+  return {
+    content,
+    buttons,
+    tagline: { x: cx, y: mid - 36, align: "center" },
+    title: { x: cx, y: mid + 8, align: "center" },
+    subtitle: { x: cx, y: mid + 44, align: "center" },
+    highScore: { x: cx, y: Math.min(mid + 88, bottom - 8), align: "center" },
+    credits: { x: cx, y: creditY - 14, align: "center" },
+    studio: { x: cx, y: creditY, align: "center" },
+  };
+}
+
+function layoutSettings(content: LayoutBox, flags: LayoutFlags): ScreenLayout {
+  const qualityY = content.y + 88;
+  const quality = rowAt(
+    content,
+    qualityY,
+    [
+      { id: "quality-low", label: LABELS.qualityLow },
+      { id: "quality-med", label: LABELS.qualityMed },
+      { id: "quality-high", label: LABELS.qualityHigh },
+    ],
+    TOGGLE_H,
+    8,
+  );
+  const width = colWidth(content);
+  const restSpecs: { id: UiButtonId; label: string; h: number }[] = [
+    { id: "sfx-toggle", label: onOff(LABELS.sfx, flags.sfxOn), h: TOGGLE_H },
+    { id: "haptics-toggle", label: onOff(LABELS.haptics, flags.hapticsOn), h: TOGGLE_H },
+    { id: "perf-toggle", label: onOff(LABELS.perf, flags.showPerf), h: TOGGLE_H },
+    { id: "debug-toggle", label: onOff(LABELS.debug, flags.debugCollision), h: TOGGLE_H },
+    { id: "settings-back", label: LABELS.back, h: SECONDARY_H },
   ];
-  return ids.map(([id, label]) => {
-    const b: UiButton = { id, x, y, w: btnW, h: btnH, label };
-    x += btnW + gap;
-    return b;
-  });
+  const rest: UiButton[] = [];
+  let y = qualityY + TOGGLE_H + GAP + 8;
+  const x = content.x + (content.w - width) / 2;
+  for (const s of restSpecs) {
+    rest.push({ id: s.id, x, y, w: width, h: s.h, label: s.label });
+    y += s.h + GAP;
+  }
+  return {
+    content,
+    buttons: [...quality, ...rest],
+    title: { x: VIEW_WIDTH / 2, y: content.y + 24, align: "center" },
+    subtitle: { x: VIEW_WIDTH / 2, y: content.y + 52, align: "center" },
+  };
+}
+
+function layoutPaused(content: LayoutBox, _viewHeight: number): ScreenLayout {
+  const buttons = columnFromBottom(content, [
+    { id: "resume", label: LABELS.resume, h: PRIMARY_H },
+    { id: "restart", label: LABELS.restart, h: SECONDARY_H },
+    { id: "settings", label: LABELS.settings, h: SECONDARY_H },
+  ]);
+  return {
+    content,
+    buttons,
+    title: { x: VIEW_WIDTH / 2, y: content.y + 48, align: "center" },
+    subtitle: { x: VIEW_WIDTH / 2, y: content.y + 84, align: "center" },
+  };
+}
+
+function layoutGameOver(content: LayoutBox, _viewHeight: number): ScreenLayout {
+  const buttons = columnFromBottom(content, [{ id: "again", label: LABELS.again, h: PRIMARY_H }]);
+  const cx = VIEW_WIDTH / 2;
+  return {
+    content,
+    buttons,
+    title: { x: cx, y: content.y + 36, align: "center" },
+    subtitle: { x: cx, y: content.y + 72, align: "center" },
+    highScore: { x: cx, y: content.y + 160, align: "center" },
+    credits: { x: cx, y: (buttons[0]?.y ?? content.y + content.h) - 24, align: "center" },
+  };
+}
+
+function layoutPlaying(content: LayoutBox, viewHeight: number, safeView: SafeArea): ScreenLayout {
+  const digs = layoutDigButtons(viewHeight, safeView);
+  const pause: UiButton = {
+    id: "pause",
+    x: content.x + content.w - PAUSE_SIZE,
+    y: content.y,
+    w: PAUSE_SIZE,
+    h: PAUSE_SIZE,
+    label: LABELS.pause,
+  };
+  const hudBox: LayoutBox = {
+    x: content.x,
+    y: content.y,
+    w: content.w - PAUSE_SIZE - 8,
+    h: HUD_H,
+  };
+  const energy: LayoutBox = { x: hudBox.x, y: hudBox.y + 16, w: Math.min(150, hudBox.w * 0.42), h: 12 };
+  const textX = energy.x + energy.w + 12;
+  return {
+    content,
+    buttons: [pause, ...digs],
+    hud: {
+      box: hudBox,
+      energy,
+      depth: { x: textX, y: hudBox.y + 16, align: "left" },
+      score: { x: textX, y: hudBox.y + 36, align: "left" },
+    },
+  };
 }
 
 export function layoutMenuButtons(
   phase: Phase,
   viewHeight: number,
   safeView: SafeArea,
+  flags?: LayoutFlags,
 ): UiButton[] {
-  const cx = VIEW_WIDTH / 2;
-  const midY = viewHeight * 0.48;
-  if (phase === "title") {
-    return [{ id: "play", x: cx - 110, y: Math.min(viewHeight - 220, 548), w: 220, h: 62, label: "PLAY" }];
-  }
-  if (phase === "paused") {
-    return [
-      { id: "resume", x: cx - 110, y: midY - 10, w: 220, h: 58, label: "RESUME" },
-      { id: "restart", x: cx - 110, y: midY + 62, w: 220, h: 58, label: "RESTART" },
-    ];
-  }
-  if (phase === "gameover") {
-    return [{ id: "again", x: cx - 110, y: Math.min(viewHeight - 160, 560), w: 220, h: 62, label: "AGAIN" }];
-  }
-  const pauseSize = 48;
-  return [
-    {
-      id: "pause",
-      x: VIEW_WIDTH - 16 - pauseSize - safeView.right,
-      y: 12 + safeView.top,
-      w: pauseSize,
-      h: pauseSize,
-      label: "II",
-    },
-  ];
+  const screen = layoutScreen(phase, viewHeight, safeView, flags);
+  return screen.buttons.filter((b) => !b.id.startsWith("dig-"));
 }
 
 export function layoutQualityButtons(
   viewHeight: number,
-  _safeView: SafeArea,
-  _current: QualityId,
+  safeView: SafeArea,
+  current: QualityId,
 ): UiButton[] {
-  const y = Math.min(viewHeight * 0.48 + 140, viewHeight - 120);
-  const w = 92;
-  const gap = 8;
-  const total = w * 3 + gap * 2;
-  let x = (VIEW_WIDTH - total) / 2;
-  const items: [UiButtonId, string][] = [
-    ["quality-low", "省电"],
-    ["quality-med", "均衡"],
-    ["quality-high", "高清"],
-  ];
-  return items.map(([id, label]) => {
-    const b: UiButton = { id, x, y, w, h: 40, label };
-    x += w + gap;
-    return b;
-  });
+  return layoutScreen("settings", viewHeight, safeView, { ...defaultFlags, quality: current }).buttons.filter(
+    (b) => b.id.startsWith("quality-"),
+  );
 }
 
-export function layoutToggleButtons(viewHeight: number, phase: Phase): UiButton[] {
-  if (phase !== "paused" && phase !== "title") return [];
-  const y = Math.min(viewHeight * 0.48 + 190, viewHeight - 72);
-  return [
-    { id: "perf-toggle", x: 36, y, w: 150, h: 36, label: "PERF" },
-    { id: "sfx-toggle", x: VIEW_WIDTH - 186, y, w: 150, h: 36, label: "SFX" },
-  ];
+export function layoutToggleButtons(viewHeight: number, phase: Phase, flags?: LayoutFlags): UiButton[] {
+  if (phase !== "settings") return [];
+  return layoutScreen("settings", viewHeight, { top: 0, right: 0, bottom: 0, left: 0 }, flags).buttons.filter((b) =>
+    b.id.endsWith("-toggle"),
+  );
 }
 
 export function allInteractiveButtons(
@@ -187,14 +445,9 @@ export function allInteractiveButtons(
   viewHeight: number,
   safeView: SafeArea,
   quality: QualityId,
+  flags?: Partial<LayoutFlags>,
 ): UiButton[] {
-  const list = [...layoutMenuButtons(phase, viewHeight, safeView)];
-  if (phase === "playing") list.push(...layoutDigButtons(viewHeight, safeView));
-  if (phase === "paused" || phase === "title") {
-    list.push(...layoutQualityButtons(viewHeight, safeView, quality));
-    list.push(...layoutToggleButtons(viewHeight, phase));
-  }
-  return list;
+  return layoutScreen(phase, viewHeight, safeView, { ...defaultFlags, quality, ...flags }).buttons;
 }
 
 export { VIEW_HEIGHT };
