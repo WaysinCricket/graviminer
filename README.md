@@ -6,7 +6,7 @@ A portrait casual physics mining game. You only dig. The miner is a rigid body �
 
 Live site (current `main`): **https://WaysinCricket.github.io/graviminer/**
 
-v0.6 gameplay (resonance combos, explosive ore, ice/mud theme bands, daily vein + settlement replay, capped loose rocks) is an incremental update on top of v0.5. Work lives on the local `v0.6-gameplay` branch, stacked on `v0.5-low-gravity`. See [REPORT-v0.6.md](REPORT-v0.6.md). v0.5 notes are in [REPORT-v0.5.md](REPORT-v0.5.md); v0.4 notes are in [REPORT-v0.4.md](REPORT-v0.4.md); v0.3 notes are in [REPORT-v0.3.md](REPORT-v0.3.md); v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
+v0.7 (Operation Smooth Descent) is a small feel increment on the current `main` (v0.6 gameplay). It lives on the local `v0.7-smooth-descent` branch: a flat safe spawn, mild pose assist when the miner is inverted and still, a wider rounded 前挖 channel, and one-finger sliding between dig buttons. See [REPORT-v0.7.md](REPORT-v0.7.md). v0.6 notes are in [REPORT-v0.6.md](REPORT-v0.6.md); v0.5 notes are in [REPORT-v0.5.md](REPORT-v0.5.md); v0.4 notes are in [REPORT-v0.4.md](REPORT-v0.4.md); v0.3 notes are in [REPORT-v0.3.md](REPORT-v0.3.md); v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
 
 ---
 
@@ -34,8 +34,9 @@ npm run preview
 ### Controls
 
 - **Swipe / mouse:** drag inside the lamp beam (the lit sector) to erase dirt. A reticle shows the dig point. If the camera moves while a finger is held still, the world point under that finger is updated so digging stays under the tip.
-- **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — search from the miner body edge near-to-far in that facing-bound direction and carve a continuous tunnel. Hold; they are not a direct move / jump / rotate.
-- You still cannot steer, jump, or rotate the miner directly. Dig under it, beside it, or — if it has rolled inverted — above it.
+- **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — search from the miner body edge near-to-far in that facing-bound direction and carve a continuous tunnel. **前挖** cuts a rounded channel wider than the miner; left and right stay narrower angled tunnels. You can hold one button and slide sideways to switch lanes with a single finger. All lanes and the swipe share one dig budget. They are not a direct move / jump / rotate.
+- You still cannot steer, jump, or rotate the miner directly. Dig under it, beside it, or — if it has rolled inverted — above it. If the miner comes to rest severely inverted on solid ground (not ice), a mild torque slowly rights it; this does not snap the angle and does not run during a roll, a blast, or a fall.
+- Each run starts on a flat, wide, obstacle-free platform with the miner facing down and fully at rest, so you can dig immediately.
 - Touching ore with the body scores points and restores energy. Digging does not collect ore.
 - Energy is spent by digging. Dig rate is time-budgeted so 30 FPS and 60 FPS carve at the same speed. A run starts with a full 200 energy tank. When energy hits zero you have a 4 second grace window to roll onto ore; if you cannot, the run ends as **ENERGY_DEPLETED**.
 - If the miner is confirmed stuck — still, supported, and unable to make a legal dig with any of the three buttons or a swipe (including leftover energy that cannot pay for a reachable cell) — a 3 second countdown ends the run as **TRAPPED**. After 8 seconds of attempts with no real progress, an in-run prompt offers to end the run. The pause menu also has **结束本局**, which settles as **ABANDONED**. Pause, backgrounding, free fall, a normal rest, and a miner who can still dig are not treated as a trap.

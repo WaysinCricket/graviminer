@@ -1,6 +1,8 @@
 import {
   CELL,
   DIG_BRUSH,
+  DIG_CENTER_COST_SCALE,
+  DIG_CENTER_RADIUS,
   DIG_HALF_ANGLE,
   DIG_RANGE,
   DIG_TUNNEL_RADIUS,
@@ -35,6 +37,95 @@ export function pointInDigSector(
 export function laneFacing(body: MinerBody, lane: DigLane): { fx: number; fy: number; ang: number } {
   const ang = body.angle + lane * DIG_HALF_ANGLE * 0.9;
   return { fx: Math.sin(ang), fy: Math.cos(ang), ang };
+}
+
+export function laneRadius(lane: DigLane): number {
+  return lane === 0 ? DIG_CENTER_RADIUS : DIG_TUNNEL_RADIUS;
+}
+
+export function laneCostScale(lane: DigLane): number {
+  return lane === 0 ? DIG_CENTER_COST_SCALE : 1;
+}
+
+export interface LaneChannel {
+  fx: number;
+  fy: number;
+  px: number;
+  py: number;
+  ox: number;
+  oy: number;
+  ang: number;
+  radius: number;
+  range: number;
+  halfAngle: number;
+}
+
+/**
+ * Shared lane geometry used by carving, the HUD indicator, and SoftlockDetector.
+ * The center lane is a near-to-far stadium of radius DIG_CENTER_RADIUS.
+ * Side lanes keep the narrower offset tunnel and facing cone.
+ */
+export function laneChannel(
+  body: MinerBody,
+  lane: DigLane,
+  range = DIG_RANGE,
+  radius?: number,
+): LaneChannel {
+  const { fx, fy, ang } = laneFacing(body, lane);
+  const px = -fy;
+  const py = fx;
+  const r = radius ?? laneRadius(lane);
+  const offset = lane === 0 ? 0 : MINER_RADIUS * 0.4;
+  const ox = body.x + px * lane * offset;
+  const oy = body.y + py * lane * offset;
+  // Center channel is a capsule; do not also clip it with a narrow cone, so
+  // residual supports beside (and slightly behind) the body stay reachable.
+  const halfAngle = lane === 0 ? Math.PI : DIG_HALF_ANGLE * 1.05;
+  return { fx, fy, px, py, ox, oy, ang, radius: r, range, halfAngle };
+}
+
+/** Slack so cell centers just outside the exact radius still count, identically in dig and query. */
+const CHANNEL_SLACK = CELL;
+
+/**
+ * Rounded-head wide channel (or side-lane tunnel): a stadium along the
+ * facing segment, plus the side-lane facing cone.
+ */
+export function pointInLaneChannel(
+  wx: number,
+  wy: number,
+  body: MinerBody,
+  lane: DigLane,
+  range = DIG_RANGE,
+  radius?: number,
+): boolean {
+  const ch = laneChannel(body, lane, range, radius);
+  const r = ch.radius + CHANNEL_SLACK;
+  const dx = wx - ch.ox;
+  const dy = wy - ch.oy;
+  const along = dx * ch.fx + dy * ch.fy;
+  const perp = dx * ch.px + dy * ch.py;
+  if (along < -r) return false;
+  if (along > ch.range + r) return false;
+  let inside: boolean;
+  if (along < 0) {
+    inside = dx * dx + dy * dy <= r * r;
+  } else if (along > ch.range) {
+    const cap = along - ch.range;
+    inside = cap * cap + perp * perp <= r * r;
+  } else {
+    inside = Math.abs(perp) <= r;
+  }
+  if (!inside) return false;
+  const mdx = wx - body.x;
+  const mdy = wy - body.y;
+  const mdist = Math.hypot(mdx, mdy);
+  if (mdist < MINER_RADIUS - CELL * 0.15) return false;
+  if (mdist > 1e-6) {
+    const dot = (mdx * ch.fx + mdy * ch.fy) / mdist;
+    if (dot < Math.cos(ch.halfAngle)) return false;
+  }
+  return true;
 }
 
 export interface DigResult {
@@ -130,74 +221,45 @@ interface LaneCandidate {
   score: number;
 }
 
-/**
- * Hold-to-dig from the miner's body edge, near to far, in a facing-bound lane.
- * Only cells 4-connected to the open space around the miner are carved, so
- * the stroke cannot punch a mid-air hole. Supporting soil (near the body,
- * especially below it) is preferred, and the tunnel is wide enough to fall
- * through.
- */
-export function digFromBody(
+function collectLaneCandidates(
   world: TerrainWorld,
   body: MinerBody,
-  energy: EnergySystem,
   lane: DigLane,
-  opts: DigOptions = {},
-): DigResult {
-  const range = opts.range ?? DIG_RANGE;
-  const tunnelR = opts.brush ?? DIG_TUNNEL_RADIUS;
-  const maxCells = opts.maxCells ?? Infinity;
-  const result = emptyResult();
-
-  if (energy.isDepleted()) {
-    result.rejectedNoEnergy = true;
-    return result;
-  }
-  if (maxCells <= 0) return result;
-
-  const { fx, fy } = laneFacing(body, lane);
-  const px = -fy;
-  const py = fx;
-  const ox = body.x + px * lane * MINER_RADIUS * 0.4;
-  const oy = body.y + py * lane * MINER_RADIUS * 0.4;
-  const halfAngle = DIG_HALF_ANGLE * 1.05;
-  const reach = range + tunnelR * 0.15;
-
+  range: number,
+  tunnelR: number,
+): LaneCandidate[] {
+  const ch = laneChannel(body, lane, range, tunnelR);
+  const reach = range + ch.radius + CHANNEL_SLACK;
   const candidates: LaneCandidate[] = [];
-  world.forCellsInRect(ox - reach, oy - reach, ox + reach, oy + reach, (i, j, cell) => {
+  world.forCellsInRect(ch.ox - reach, ch.oy - reach, ch.ox + reach, ch.oy + reach, (i, j, cell) => {
     if (!isDiggable(cell)) return;
     const x = (i + 0.5) * CELL;
     const y = (j + 0.5) * CELL;
+    if (!pointInLaneChannel(x, y, body, lane, range, tunnelR)) return;
     const mdx = x - body.x;
     const mdy = y - body.y;
     const mdist = Math.hypot(mdx, mdy);
-    if (mdist < MINER_RADIUS - CELL * 0.15) return;
-    if (mdist > range + tunnelR) return;
-    const dx = x - ox;
-    const dy = y - oy;
-    const along = dx * fx + dy * fy;
-    if (along < -CELL * 1.5) return;
-    const perp = dx * px + dy * py;
-    if (Math.abs(perp) > tunnelR + CELL) return;
-    const dist = Math.hypot(mdx, mdy);
-    if (dist > 1e-6) {
-      const dot = (mdx * fx + mdy * fy) / dist;
-      if (dot < Math.cos(halfAngle)) return;
-    }
+    const dx = x - ch.ox;
+    const dy = y - ch.oy;
+    const along = dx * ch.fx + dy * ch.fy;
+    const perp = dx * ch.px + dy * ch.py;
     const radial = mdist - MINER_RADIUS;
-    const support = radial < CELL * 3 ? 1 : 0;
-    const under = mdy > 0 ? 1 : 0;
-    const score = radial + Math.abs(perp) * 0.2 - support * 10 - (support && under ? 5 : 0);
+    const support = radial < CELL * 3;
+    const under = mdy > 0;
+    // Center lane: clear residual supports on both sides of the body first,
+    // then advance near-to-far. Side lanes keep the previous preference.
+    const beside =
+      lane === 0 && mdist < MINER_RADIUS + ch.radius && Math.abs(perp) > MINER_RADIUS * 0.3;
+    const score =
+      lane === 0
+        ? radial + along * 0.2 - (beside ? 14 : 0) - (support ? 8 : 0) - (support && under ? 4 : 0)
+        : radial + Math.abs(perp) * 0.2 - (support ? 10 : 0) - (support && under ? 5 : 0);
     candidates.push({ i, j, cell, x, y, score });
   });
+  return candidates;
+}
 
-  if (candidates.length === 0) {
-    result.rejectedOutOfSector = true;
-    return result;
-  }
-
-  candidates.sort((a, b) => a.score - b.score);
-
+function seedOpenCells(world: TerrainWorld, body: MinerBody): Set<number> {
   const open = new Set<number>();
   const seedR = MINER_RADIUS + CELL * 2;
   world.forCellsInRect(body.x - seedR, body.y - seedR, body.x + seedR, body.y + seedR, (i, j, cell) => {
@@ -212,9 +274,46 @@ export function digFromBody(
     }
   });
   // Guarantee a seed even if the loop above missed (miner mid-cell).
-  const si = Math.floor(body.x / CELL);
-  const sj = Math.floor(body.y / CELL);
-  open.add(cellKey(si, sj));
+  open.add(cellKey(Math.floor(body.x / CELL), Math.floor(body.y / CELL)));
+  return open;
+}
+
+/**
+ * Hold-to-dig from the miner's body edge, near to far, in a facing-bound lane.
+ * Only cells 4-connected to the open space around the miner are carved, so
+ * the stroke cannot punch a mid-air hole. The center button carves a rounded
+ * wide channel; side buttons keep a narrower tunnel. Supporting soil beside
+ * and below the body is preferred so leftover shoulders are cleared first.
+ */
+export function digFromBody(
+  world: TerrainWorld,
+  body: MinerBody,
+  energy: EnergySystem,
+  lane: DigLane,
+  opts: DigOptions = {},
+): DigResult {
+  const range = opts.range ?? DIG_RANGE;
+  const tunnelR = opts.brush ?? laneRadius(lane);
+  const maxCells = opts.maxCells ?? Infinity;
+  const result = emptyResult();
+  const costScale = laneCostScale(lane);
+
+  if (energy.isDepleted()) {
+    result.rejectedNoEnergy = true;
+    return result;
+  }
+  if (maxCells <= 0) return result;
+
+  const candidates = collectLaneCandidates(world, body, lane, range, tunnelR);
+
+  if (candidates.length === 0) {
+    result.rejectedOutOfSector = true;
+    return result;
+  }
+
+  candidates.sort((a, b) => a.score - b.score);
+
+  const open = seedOpenCells(world, body);
 
   const taken = new Set<number>();
   let remaining = maxCells;
@@ -231,7 +330,7 @@ export function digFromBody(
         open.has(cellKey(c.i, c.j - 1)) ||
         open.has(cellKey(c.i, c.j + 1));
       if (!adj) continue;
-      if (!energy.tryDigCell(c.cell)) {
+      if (!energy.tryDigCell(c.cell, costScale)) {
         result.rejectedNoEnergy = energy.isDepleted();
         remaining = 0;
         break;
@@ -316,10 +415,12 @@ export function queryLegalDig(
   const laneCells: [number, number, number] = [0, 0, 0];
   const lanes: DigLane[] = [-1, 0, 1];
   for (let i = 0; i < lanes.length; i++) {
-    const reachable = collectLaneStartCandidates(world, body, lanes[i]!);
+    const lane = lanes[i]!;
+    const reachable = collectLaneStartCandidates(world, body, lane);
+    const extra = laneCostScale(lane);
     let n = 0;
     for (const c of reachable) {
-      const cost = digCost(c.cell) * scale;
+      const cost = digCost(c.cell) * scale * extra;
       if (cost > 0 && cost <= budget + 1e-10) {
         n++;
         if (cost < cheapest) cheapest = cost;
@@ -358,59 +459,21 @@ function collectSwipeCandidates(
   return out;
 }
 
-function collectLaneStartCandidates(
+/**
+ * Immediately-reachable (open-adjacent) cells in a lane. Same geometry as
+ * `digFromBody`; read-only. Exported so tests can assert consistency.
+ */
+export function collectLaneStartCandidates(
   world: TerrainWorld,
   body: MinerBody,
   lane: DigLane,
   range = DIG_RANGE,
-  tunnelR = DIG_TUNNEL_RADIUS,
-): { i: number; j: number; cell: number }[] {
-  const { fx, fy } = laneFacing(body, lane);
-  const px = -fy;
-  const py = fx;
-  const ox = body.x + px * lane * MINER_RADIUS * 0.4;
-  const oy = body.y + py * lane * MINER_RADIUS * 0.4;
-  const halfAngle = DIG_HALF_ANGLE * 1.05;
-  const reach = range + tunnelR * 0.15;
-  const candidates: { i: number; j: number; cell: number }[] = [];
-
-  world.forCellsInRect(ox - reach, oy - reach, ox + reach, oy + reach, (i, j, cell) => {
-    if (!isDiggable(cell)) return;
-    const x = (i + 0.5) * CELL;
-    const y = (j + 0.5) * CELL;
-    const mdx = x - body.x;
-    const mdy = y - body.y;
-    const mdist = Math.hypot(mdx, mdy);
-    if (mdist < MINER_RADIUS - CELL * 0.15) return;
-    if (mdist > range + tunnelR) return;
-    const dx = x - ox;
-    const dy = y - oy;
-    const along = dx * fx + dy * fy;
-    if (along < -CELL * 1.5) return;
-    const perp = dx * px + dy * py;
-    if (Math.abs(perp) > tunnelR + CELL) return;
-    if (mdist > 1e-6) {
-      const dot = (mdx * fx + mdy * fy) / mdist;
-      if (dot < Math.cos(halfAngle)) return;
-    }
-    candidates.push({ i, j, cell });
-  });
-
+  tunnelR = laneRadius(lane),
+): { i: number; j: number; cell: number; x: number; y: number }[] {
+  const candidates = collectLaneCandidates(world, body, lane, range, tunnelR);
   if (candidates.length === 0) return [];
 
-  const open = new Set<number>();
-  const seedR = MINER_RADIUS + CELL * 2;
-  world.forCellsInRect(body.x - seedR, body.y - seedR, body.x + seedR, body.y + seedR, (i, j, cell) => {
-    if (cell === Cell.Bedrock) return;
-    const x = (i + 0.5) * CELL;
-    const y = (j + 0.5) * CELL;
-    const d = Math.hypot(x - body.x, y - body.y);
-    if (d > seedR) return;
-    if (d <= MINER_RADIUS + CELL * 0.25 || cell === Cell.Empty) {
-      open.add(cellKey(i, j));
-    }
-  });
-  open.add(cellKey(Math.floor(body.x / CELL), Math.floor(body.y / CELL)));
+  const open = seedOpenCells(world, body);
 
   return candidates.filter((c) => {
     return (

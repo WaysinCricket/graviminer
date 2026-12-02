@@ -28,6 +28,8 @@ export class MinerBody {
   invInertia: number;
   /** True after the last collision pass if a supporting contact existed. */
   grounded = false;
+  /** True after the last collision pass if any contact was on ice. */
+  icy = false;
 
   constructor(
     x: number,

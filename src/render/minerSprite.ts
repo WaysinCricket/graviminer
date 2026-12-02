@@ -1,4 +1,5 @@
 import type { MinerBody } from "../physics/MinerBody";
+import { laneChannel, type DigLane } from "../mining/DigSystem";
 import { Color } from "../ui/tokens";
 import { createSurface } from "./context";
 
@@ -124,25 +125,52 @@ export function drawMiner(
   ctx.restore();
 }
 
+export interface DigSectorStyle {
+  active: boolean;
+  blocked: boolean;
+  heldLeft?: boolean;
+  heldForward?: boolean;
+  heldRight?: boolean;
+}
+
+/** Build the exact stadium / tunnel path used by digging and softlock. */
+export function addLaneChannelPath(
+  ctx: CanvasRenderingContext2D,
+  body: MinerBody,
+  lane: DigLane,
+): void {
+  const ch = laneChannel(body, lane);
+  const r = ch.radius;
+  const len = ch.range;
+  ctx.save();
+  ctx.translate(ch.ox, ch.oy);
+  ctx.rotate(-ch.ang);
+  ctx.moveTo(-r, 0);
+  ctx.lineTo(-r, len);
+  ctx.arc(0, len, r, Math.PI, 0, true);
+  ctx.lineTo(r, 0);
+  ctx.arc(0, 0, r, 0, Math.PI, true);
+  ctx.closePath();
+  ctx.restore();
+}
+
+/**
+ * Visual indicator for hold-to-dig lanes. Geometry matches `pointInLaneChannel`
+ * (minus cell slack, which is a cell-center tolerance, not a drawn outline).
+ */
 export function drawDigSector(
   ctx: CanvasRenderingContext2D,
   body: MinerBody,
-  range: number,
-  halfAngle: number,
-  active: boolean,
-  blocked: boolean,
+  style: DigSectorStyle,
 ): void {
-  const start = body.angle - halfAngle;
-  const end = body.angle + halfAngle;
-  const steps = 14;
-  ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(body.x, body.y);
-  for (let i = 0; i <= steps; i++) {
-    const t = start + ((end - start) * i) / steps;
-    ctx.lineTo(body.x + Math.sin(t) * range, body.y + Math.cos(t) * range);
-  }
-  ctx.closePath();
+  const { active, blocked } = style;
+  const held: { lane: DigLane; on: boolean }[] = [
+    { lane: -1, on: !!style.heldLeft },
+    { lane: 0, on: !!style.heldForward },
+    { lane: 1, on: !!style.heldRight },
+  ];
+  const anyHeld = held.some((h) => h.on);
+
   if (blocked) {
     ctx.fillStyle = Color.sectorBlocked;
     ctx.strokeStyle = Color.sectorStrokeBlocked;
@@ -153,13 +181,26 @@ export function drawDigSector(
     ctx.fillStyle = Color.sectorFill;
     ctx.strokeStyle = Color.sectorStroke;
   }
-  ctx.fill();
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
 
+  // Draw side lanes first, then the wider center channel on top.
+  const order: DigLane[] = [-1, 1, 0];
+  for (const lane of order) {
+    const isHeld = held.find((h) => h.lane === lane)?.on;
+    const emphasize = isHeld || (!anyHeld && lane === 0);
+    ctx.save();
+    ctx.globalAlpha = emphasize ? 1 : 0.42;
+    ctx.beginPath();
+    addLaneChannelPath(ctx, body, lane);
+    ctx.fill();
+    ctx.lineWidth = emphasize ? 1.4 : 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.save();
   ctx.beginPath();
   ctx.moveTo(body.x, body.y);
-  ctx.lineTo(body.x + body.facingX * range, body.y + body.facingY * range);
+  ctx.lineTo(body.x + body.facingX * laneChannel(body, 0).range, body.y + body.facingY * laneChannel(body, 0).range);
   ctx.strokeStyle = blocked ? "rgba(212, 106, 90, 0.28)" : "rgba(255, 244, 220, 0.22)";
   ctx.lineWidth = 1;
   ctx.stroke();

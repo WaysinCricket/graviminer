@@ -19,6 +19,8 @@ import type { HighScore, PlatformAdapter, SafeArea } from "../platform/types";
 import { ParticleSystem } from "../render/particles";
 import { biomeAtDepthMeters } from "../terrain/biomes";
 import { surfaceWorldY } from "../terrain/generate";
+import { applySpawnPlatform, placeMinerOnSpawn, spawnMinerX } from "../terrain/spawn";
+import { PoseAssist } from "../physics/poseAssist";
 import { Cell, isExplosiveOre, materialPaint } from "../terrain/materials";
 import { TerrainWorld } from "../terrain/TerrainWorld";
 import {
@@ -101,6 +103,7 @@ export class Game implements GameState {
   feedback: Feedback;
   endReason: EndReason | null = null;
   softlock = new SoftlockDetector();
+  poseAssist = new PoseAssist();
   resonance = new ResonanceSystem();
   charges: ExplosiveCharge[] = [];
   rocks: LooseRock[] = [];
@@ -220,17 +223,11 @@ export class Game implements GameState {
         0) ||
         1);
     this.world = new TerrainWorld(this.seed);
-    const x = WORLD_WIDTH * 0.5;
-    const surface = surfaceWorldY(x, this.seed);
-    this.world.syncWindow(surface + 40);
-    this.world.carveCircle(x, surface - 8, 42);
-    this.world.carveCircle(x, surface + 28, 50);
-    this.world.carveCircle(x + 36, surface + 58, 24);
-    this.world.carveCircle(x - 10, surface + 80, 18);
-    this.world.plantOre(x + 56, surface + 78, Cell.OreCopper, 9);
-    this.world.plantOre(x - 48, surface + 96, Cell.OreCopper, 8);
-    this.miner = new MinerBody(x, surface - 36);
-    this.miner.vy = 20;
+    const x = spawnMinerX();
+    const spawn = applySpawnPlatform(this.world, this.seed, x);
+    this.world.plantOre(x + 52, spawn.floorY + 28, Cell.OreCopper, 8);
+    this.world.plantOre(x - 52, spawn.floorY + 40, Cell.OreCopper, 8);
+    this.miner = placeMinerOnSpawn(spawn.x, spawn.floorY);
     this.energy.reset();
     this.particles.clear();
     this.resetInput();
@@ -254,6 +251,7 @@ export class Game implements GameState {
   }
 
   private resetGameplay(): void {
+    this.poseAssist.reset();
     this.resonance.resetRun();
     this.energy.costScale = 1;
     this.charges = [];
@@ -386,7 +384,8 @@ export class Game implements GameState {
     }
 
     if (kind === "move") {
-      this.pointers.move(id, viewX, viewY);
+      const p = this.pointers.move(id, viewX, viewY);
+      if (p && this.phase === "playing") this.maybeSwitchDigLane(p, viewX, viewY);
       this.syncPointerLegacy();
       return;
     }
@@ -452,6 +451,34 @@ export class Game implements GameState {
     if (id) return "ui";
     if (this.phase === "playing") return "swipe";
     return "none";
+  }
+
+  /**
+   * One-finger lane switch: while a dig button is held, a horizontal slide
+   * onto another dig button changes the lane. Leaving the row keeps the
+   * last lane (the hold is not dropped and does not become a swipe).
+   */
+  private maybeSwitchDigLane(
+    p: { role: PointerRole; buttonId?: string },
+    viewX: number,
+    viewY: number,
+  ): void {
+    if (p.role !== "dig-left" && p.role !== "dig-forward" && p.role !== "dig-right") return;
+    const buttons = layoutDigButtons(this.viewHeight, this.safeView);
+    const padY = 32;
+    let hit: (typeof buttons)[number] | undefined;
+    for (const b of buttons) {
+      if (viewX >= b.x && viewX <= b.x + b.w && viewY >= b.y - padY && viewY <= b.y + b.h + 8) {
+        hit = b;
+        break;
+      }
+    }
+    if (!hit) return;
+    const role = this.roleForButton(hit.id);
+    if (role === p.role) return;
+    if (role !== "dig-left" && role !== "dig-forward" && role !== "dig-right") return;
+    p.role = role;
+    p.buttonId = hit.id;
   }
 
   private syncPointerLegacy(): void {
@@ -545,6 +572,7 @@ export class Game implements GameState {
 
   private fixedUpdate(dt: number): void {
     this.lastContacts = stepMiner(this.miner, this.world, dt);
+    if (this.phase === "playing") this.poseAssist.apply(this.miner, dt);
     if (this.debugCollision) {
       const cache = contourCacheFor(this.world);
       this.lastContour = cache.segments.slice(0, cache.used);
@@ -799,6 +827,7 @@ export class Game implements GameState {
         attempting: this.heldLeft || this.heldForward || this.heldRight || this.pointerDown,
         dug: this.digActive,
         score: this.energy.score,
+        assisting: this.poseAssist.engaged,
       },
       dt,
       true,

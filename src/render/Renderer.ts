@@ -2,8 +2,6 @@ import {
   CELL,
   CHUNK_SIZE,
   CREDIT_LINE,
-  DIG_HALF_ANGLE,
-  DIG_RANGE,
   GAME_TITLE,
   STUDIO_CREDIT,
   SURFACE_Y,
@@ -254,14 +252,13 @@ export function renderWorld(
 
   if (state.phase === "playing" || state.phase === "paused" || state.phase === "settings") {
     if (state.phase === "playing" || state.phase === "paused") {
-      drawDigSector(
-        ctx,
-        state.miner,
-        DIG_RANGE,
-        DIG_HALF_ANGLE,
-        state.digActive,
-        state.digBlocked,
-      );
+      drawDigSector(ctx, state.miner, {
+        active: state.digActive,
+        blocked: state.digBlocked,
+        heldLeft: state.heldLeft,
+        heldForward: state.heldForward,
+        heldRight: state.heldRight,
+      });
       if (state.phase === "playing" && state.hasReticle) {
         drawReticle(ctx, state.reticleX, state.reticleY, state.digBlocked);
       }
