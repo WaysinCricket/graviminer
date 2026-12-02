@@ -1,7 +1,8 @@
 import { Feedback } from "../audio/feedback";
 import { PointerRouter, type PointerRole } from "../input/PointerRouter";
 import { EnergySystem } from "../mining/EnergySystem";
-import { digAt, localDigTarget } from "../mining/DigSystem";
+import { digAt, digFromBody, laneAimPoint } from "../mining/DigSystem";
+import { collectIsolatedDebris } from "../physics/debris";
 import { MinerBody } from "../physics/MinerBody";
 import { contourCacheFor, stepMiner } from "../physics/collide";
 import type { HighScore, PlatformAdapter, SafeArea } from "../platform/types";
@@ -19,9 +20,13 @@ import {
 } from "../ui/layout";
 import {
   CAMERA_FOLLOW,
+  DEBUG_COLLISION_KEY,
+  DIG_BUDGET_ACTIVE_CAP,
+  DIG_BUDGET_IDLE_CAP,
   DIG_CELLS_PER_SECOND,
   ENERGY_GRACE,
   FIXED_DT,
+  HAPTICS_KEY,
   HIGH_SCORE_KEY,
   MAX_FRAME_DT,
   MAX_PHYSICS_STEPS,
@@ -61,6 +66,13 @@ export class Game implements GameState {
   showPerf = false;
   perf = new PerfStats();
   sfxOn = true;
+  hapticsOn = true;
+  debugCollision = false;
+  settingsFrom: Phase = "title";
+  lastContacts: { nx: number; ny: number; pen: number; px: number; py: number }[] = [];
+  lastContour: { ax: number; ay: number; bx: number; by: number }[] = [];
+  uiDirty = true;
+  worldDirty = true;
   reticleX = 0;
   reticleY = 0;
   hasReticle = false;
@@ -105,10 +117,29 @@ export class Game implements GameState {
     this.viewWidth = layout.viewWidth;
     this.viewHeight = layout.viewHeight;
     this.safeView = layout.safeView;
+    this.requestWorldRedraw();
   }
 
   interactiveButtons(): UiButton[] {
-    return allInteractiveButtons(this.phase, this.viewHeight, this.safeView, this.quality);
+    return allInteractiveButtons(this.phase, this.viewHeight, this.safeView, this.quality, {
+      sfxOn: this.sfxOn,
+      hapticsOn: this.hapticsOn,
+      showPerf: this.showPerf,
+      debugCollision: this.debugCollision,
+    });
+  }
+
+  requestUiRedraw(): void {
+    this.uiDirty = true;
+  }
+
+  requestWorldRedraw(): void {
+    this.worldDirty = true;
+    this.uiDirty = true;
+  }
+
+  isStaticScreen(): boolean {
+    return this.phase === "title" || this.phase === "paused" || this.phase === "settings";
   }
 
   /** A quiet title-screen diorama: miner at rest in a carved hollow. */
@@ -127,10 +158,13 @@ export class Game implements GameState {
     this.resetInput();
     this.snapCamera();
     this.phase = "title";
+    this.settingsFrom = "title";
     this.time = 0;
     this.hintTime = 0;
     this.newBest = false;
     this.pausedByHide = false;
+    this.lastContacts = [];
+    this.requestWorldRedraw();
   }
 
   startRun(seed?: number): void {
@@ -166,6 +200,8 @@ export class Game implements GameState {
     this.depthMeters = 0;
     this.pausedByHide = false;
     this.invalidHint = 0;
+    this.lastContacts = [];
+    this.requestWorldRedraw();
   }
 
   private resetInput(): void {
@@ -183,6 +219,7 @@ export class Game implements GameState {
     if (this.phase === "playing") {
       this.phase = "paused";
       this.resetInput();
+      this.requestWorldRedraw();
     }
   }
 
@@ -193,6 +230,7 @@ export class Game implements GameState {
       this.digBudget = 0;
       this.hasLastDig = false;
       this.pausedByHide = false;
+      this.requestWorldRedraw();
     }
   }
 
@@ -217,18 +255,50 @@ export class Game implements GameState {
   setQuality(id: QualityId): void {
     this.quality = id;
     this.platform.setStorage(QUALITY_KEY, id);
+    this.requestWorldRedraw();
   }
 
   togglePerf(): void {
     this.showPerf = !this.showPerf;
     this.platform.setStorage(PERF_HUD_KEY, this.showPerf ? "1" : "0");
+    this.requestUiRedraw();
   }
 
   toggleSfx(): void {
     this.sfxOn = !this.sfxOn;
     this.feedback.sfx = this.sfxOn;
-    this.feedback.haptics = this.sfxOn;
     this.platform.setStorage(SFX_KEY, this.sfxOn ? "1" : "0");
+    this.requestUiRedraw();
+  }
+
+  toggleHaptics(): void {
+    this.hapticsOn = !this.hapticsOn;
+    this.feedback.haptics = this.hapticsOn;
+    this.platform.setStorage(HAPTICS_KEY, this.hapticsOn ? "1" : "0");
+    this.requestUiRedraw();
+  }
+
+  toggleDebug(): void {
+    this.debugCollision = !this.debugCollision;
+    this.platform.setStorage(DEBUG_COLLISION_KEY, this.debugCollision ? "1" : "0");
+    this.requestWorldRedraw();
+  }
+
+  openSettings(): void {
+    if (this.phase === "settings") return;
+    if (this.phase === "playing") this.pause();
+    if (this.phase !== "title" && this.phase !== "paused") return;
+    this.settingsFrom = this.phase;
+    this.phase = "settings";
+    this.resetInput();
+    this.requestUiRedraw();
+  }
+
+  closeSettings(): void {
+    if (this.phase !== "settings") return;
+    this.phase = this.settingsFrom === "paused" ? "paused" : "title";
+    this.resetInput();
+    this.requestWorldRedraw();
   }
 
   /**
@@ -241,10 +311,11 @@ export class Game implements GameState {
     viewX: number,
     viewY: number,
   ): { uiClick?: string } | void {
+    this.requestUiRedraw();
     if (kind === "down") {
       const hit = hitButton(this.interactiveButtons(), viewX, viewY);
       const role = this.roleForButton(hit?.id);
-      this.pointers.down(id, viewX, viewY, role);
+      this.pointers.down(id, viewX, viewY, role, hit?.id);
       this.syncPointerLegacy();
       if (role === "dig-left" || role === "dig-forward" || role === "dig-right") {
         this.feedback.button();
@@ -263,9 +334,9 @@ export class Game implements GameState {
     const was = this.pointers.end(id);
     this.syncPointerLegacy();
     if (!was) return;
-    if (was.role === "ui" && (kind === "up")) {
+    if (was.role === "ui" && kind === "up") {
       const hit = hitButton(this.interactiveButtons(), viewX, viewY);
-      if (hit && this.roleForButton(hit.id) === "ui") {
+      if (hit && this.roleForButton(hit.id) === "ui" && hit.id === was.buttonId) {
         return { uiClick: hit.id };
       }
     }
@@ -284,11 +355,21 @@ export class Game implements GameState {
       this.resume();
       return;
     }
+    if (id === "settings") {
+      this.openSettings();
+      return;
+    }
+    if (id === "settings-back") {
+      this.closeSettings();
+      return;
+    }
     if (id === "quality-low") this.setQuality("low");
     if (id === "quality-med") this.setQuality("med");
     if (id === "quality-high") this.setQuality("high");
     if (id === "perf-toggle") this.togglePerf();
     if (id === "sfx-toggle") this.toggleSfx();
+    if (id === "haptics-toggle") this.toggleHaptics();
+    if (id === "debug-toggle") this.toggleDebug();
   }
 
   private roleForButton(id: string | undefined): PointerRole {
@@ -332,14 +413,12 @@ export class Game implements GameState {
 
   tick(frameDt: number): void {
     const dt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
-    this.time += dt;
-    if (this.invalidHint > 0) this.invalidHint = Math.max(0, this.invalidHint - dt);
-
-    if (this.phase === "title") {
-      // The preview world is static; skip per-frame window walks.
+    if (this.isStaticScreen()) {
+      // Title, pause, and settings are redrawn on demand only.
       return;
     }
-    if (this.phase === "paused") return;
+    this.time += dt;
+    if (this.invalidHint > 0) this.invalidHint = Math.max(0, this.invalidHint - dt);
 
     if (this.phase === "playing") {
       const t0 = nowMs();
@@ -375,7 +454,13 @@ export class Game implements GameState {
   _lastRebuilds = 0;
 
   private fixedUpdate(dt: number): void {
-    stepMiner(this.miner, this.world, dt);
+    this.lastContacts = stepMiner(this.miner, this.world, dt);
+    if (this.debugCollision) {
+      const cache = contourCacheFor(this.world);
+      this.lastContour = cache.segments.slice(0, cache.used);
+    } else if (this.lastContour.length) {
+      this.lastContour = [];
+    }
     this.world.syncWindow(this.miner.y);
     this.world.pumpPrefetch();
 
@@ -395,18 +480,17 @@ export class Game implements GameState {
   private applyDig(dt: number): void {
     this.digActive = false;
     this.digBlocked = false;
+    const lanes = this.pointers.heldDigLanes();
+    const holding = lanes.size > 0 || this.pointerDown;
     this.digBudget += DIG_CELLS_PER_SECOND * dt;
+    const cap = holding ? DIG_BUDGET_ACTIVE_CAP : DIG_BUDGET_IDLE_CAP;
+    if (this.digBudget > cap) this.digBudget = cap;
     if (this.phase !== "playing") {
       this.hasLastDig = false;
       return;
     }
 
-    const targets: { x: number; y: number }[] = [];
-    const lanes = this.pointers.heldDigLanes();
-    for (const lane of lanes) {
-      targets.push(localDigTarget(this.miner, lane));
-    }
-
+    const swipeTargets: { x: number; y: number }[] = [];
     if (this.pointerDown) {
       if (this.hasLastDig) {
         const dx = this.pointerWorldX - this.lastDigX;
@@ -414,17 +498,17 @@ export class Game implements GameState {
         const dist = Math.hypot(dx, dy);
         const n = Math.max(1, Math.ceil(dist / 6));
         for (let i = 1; i <= n; i++) {
-          targets.push({
+          swipeTargets.push({
             x: this.lastDigX + (dx * i) / n,
             y: this.lastDigY + (dy * i) / n,
           });
         }
       } else {
-        targets.push({ x: this.pointerWorldX, y: this.pointerWorldY });
+        swipeTargets.push({ x: this.pointerWorldX, y: this.pointerWorldY });
       }
     }
 
-    if (targets.length === 0) {
+    if (lanes.size === 0 && swipeTargets.length === 0) {
       this.hasLastDig = false;
       this.hasReticle = false;
       return;
@@ -435,8 +519,20 @@ export class Game implements GameState {
     let anyErase = false;
     let remaining = this.digBudget;
     const preset = QUALITY_PRESETS[this.quality];
+    const erasedCells: { i: number; j: number; cell: number; x: number; y: number }[] = [];
 
-    for (const t of targets) {
+    for (const lane of lanes) {
+      if (remaining < 1) break;
+      const res = digFromBody(this.world, this.miner, this.energy, lane, {
+        maxCells: Math.floor(remaining),
+      });
+      if (res.rejectedOutOfSector) anyOut = true;
+      if (res.rejectedNoEnergy) anyEmpty = true;
+      remaining -= res.erased.length;
+      erasedCells.push(...res.erased);
+    }
+
+    for (const t of swipeTargets) {
       if (remaining < 1) break;
       const res = digAt(this.world, this.miner, this.energy, t.x, t.y, {
         maxCells: Math.floor(remaining),
@@ -444,17 +540,22 @@ export class Game implements GameState {
       if (res.rejectedOutOfSector) anyOut = true;
       if (res.rejectedNoEnergy) anyEmpty = true;
       remaining -= res.erased.length;
-      for (const c of res.erased) {
-        anyErase = true;
-        const paint = materialPaint(c.cell);
-        this.particles.spawnDust(c.x, c.y, paint.fill, preset.dustPerCell);
-      }
+      erasedCells.push(...res.erased);
     }
+
+    if (erasedCells.length > 0) {
+      const debris = collectIsolatedDebris(this.world, erasedCells);
+      erasedCells.push(...debris);
+    }
+
+    for (const c of erasedCells) {
+      anyErase = true;
+      const paint = materialPaint(c.cell);
+      this.particles.spawnDust(c.x, c.y, paint.fill, preset.dustPerCell);
+    }
+
     this.digBudget = Math.max(0, remaining);
-    // Do not bank more than half a second of unused budget.
-    if (this.digBudget > DIG_CELLS_PER_SECOND * 0.5) {
-      this.digBudget = DIG_CELLS_PER_SECOND * 0.5;
-    }
+    if (this.digBudget > cap) this.digBudget = cap;
 
     this.digActive = anyErase;
     this.digBlocked = (anyOut || anyEmpty) && !anyErase;
@@ -482,12 +583,11 @@ export class Game implements GameState {
   private updateReticle(): void {
     const lanes = this.pointers.heldDigLanes();
     if (lanes.size > 0) {
-      // Average of held button targets so two buttons show a blended aim.
       let x = 0;
       let y = 0;
       let n = 0;
       for (const lane of lanes) {
-        const t = localDigTarget(this.miner, lane);
+        const t = laneAimPoint(this.world, this.miner, lane);
         x += t.x;
         y += t.y;
         n++;
@@ -529,6 +629,7 @@ export class Game implements GameState {
   private finishRun(): void {
     this.phase = "gameover";
     this.resetInput();
+    this.requestWorldRedraw();
     const rec: HighScore = {
       score: this.energy.score,
       depth: this.depthMeters,
@@ -588,8 +689,11 @@ export class Game implements GameState {
     this.showPerf = this.platform.getStorage(PERF_HUD_KEY) === "1";
     const sfx = this.platform.getStorage(SFX_KEY);
     this.sfxOn = sfx !== "0";
+    const hap = this.platform.getStorage(HAPTICS_KEY);
+    this.hapticsOn = hap !== "0";
+    this.debugCollision = this.platform.getStorage(DEBUG_COLLISION_KEY) === "1";
     this.feedback.sfx = this.sfxOn;
-    this.feedback.haptics = this.sfxOn;
+    this.feedback.haptics = this.hapticsOn;
   }
 
   private loadHighScore(): void {

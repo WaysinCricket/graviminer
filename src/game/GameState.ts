@@ -8,7 +8,7 @@ import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { PerfStats } from "./perf";
 import type { QualityId } from "./quality";
 
-export type Phase = "title" | "playing" | "paused" | "gameover";
+export type Phase = "title" | "playing" | "paused" | "gameover" | "settings";
 
 export interface GameState {
   phase: Phase;
@@ -34,6 +34,13 @@ export interface GameState {
   showPerf: boolean;
   perf: PerfStats;
   sfxOn: boolean;
+  hapticsOn: boolean;
+  debugCollision: boolean;
+  settingsFrom: Phase;
+  lastContacts: { nx: number; ny: number; pen: number; px: number; py: number }[];
+  lastContour: { ax: number; ay: number; bx: number; by: number }[];
+  uiDirty: boolean;
+  worldDirty: boolean;
   reticleX: number;
   reticleY: number;
   hasReticle: boolean;

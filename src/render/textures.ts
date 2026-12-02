@@ -1,4 +1,5 @@
 import { CHUNK_CELLS } from "../game/constants";
+import { isOreExposedAt } from "../terrain/blocking";
 import { hash2 } from "../terrain/noise";
 import { Cell, isOre, isSolid, materialPaint } from "../terrain/materials";
 import type { Chunk, TerrainWorld } from "../terrain/TerrainWorld";
@@ -7,7 +8,37 @@ import { createSurface, pixelsPerCell, visualGeneration } from "./context";
 type AtlasKind = "soil" | "clay" | "rock" | "hard" | "bedrock";
 
 const atlas = new Map<string, OffscreenCanvas | HTMLCanvasElement>();
-const chunkCache = new WeakMap<Chunk, { canvas: OffscreenCanvas | HTMLCanvasElement; gen: number }>();
+
+interface ChunkPaint {
+  canvas: OffscreenCanvas | HTMLCanvasElement;
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+  gen: number;
+  ppc: number;
+}
+
+const chunkCache = new WeakMap<Chunk, ChunkPaint>();
+
+let canvasAllocations = 0;
+let canvasReuses = 0;
+
+export function textureCanvasAllocations(): number {
+  return canvasAllocations;
+}
+
+export function textureCanvasReuses(): number {
+  return canvasReuses;
+}
+
+export function resetTextureCacheStats(): void {
+  canvasAllocations = 0;
+  canvasReuses = 0;
+}
+
+function peekSolid(world: TerrainWorld, i: number, j: number): boolean {
+  const cell = world.peekCell(i, j);
+  if (cell === undefined) return true;
+  return isSolid(cell);
+}
 
 function kindFor(cell: number): AtlasKind | null {
   switch (cell) {
@@ -88,9 +119,12 @@ function paintAtlas(kind: AtlasKind, seed: number): OffscreenCanvas | HTMLCanvas
 }
 
 /**
- * Paint one chunk into an offscreen canvas at the current visual scale.
- * Rebuilt only when the chunk is dirty or the quality scale changes.
- * Ore cells get a socket; crystals are drawn from the ore index later.
+ * Paint one chunk into a reused offscreen canvas at the current visual scale.
+ * Dirty updates redraw only a padded rectangle; a new Canvas is allocated
+ * only when the size or visual generation changes, or on the first paint.
+ * Unexposed ore is baked in. Exposed ore is left as a socket; crystals are
+ * drawn live later. Neighbor reads use peekCell so rendering never generates
+ * chunks.
  */
 export function getChunkCanvas(
   world: TerrainWorld,
@@ -99,65 +133,121 @@ export function getChunkCanvas(
   const ppc = pixelsPerCell();
   const gen = visualGeneration();
   const prev = chunkCache.get(chunk);
-  if (prev && !chunk.dirty && prev.gen === gen) return prev.canvas;
+  if (prev && !chunk.dirty && prev.gen === gen && prev.ppc === ppc) return prev.canvas;
 
   const px = CHUNK_CELLS * ppc;
-  const surf = createSurface(px, px);
-  if (!surf) return prev?.canvas ?? null;
-  const { canvas, ctx } = surf;
-  ctx.clearRect(0, 0, px, px);
+  let paint = prev;
+  let ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
+  if (paint && paint.gen === gen && paint.ppc === ppc && paint.canvas.width === px && paint.canvas.height === px) {
+    canvasReuses++;
+    ctx = paint.ctx;
+  } else {
+    const surf = createSurface(px, px);
+    if (!surf) return prev?.canvas ?? null;
+    canvasAllocations++;
+    paint = { canvas: surf.canvas, ctx: surf.ctx, gen, ppc };
+    ctx = surf.ctx;
+    chunk.dirtyAll = true;
+    chunk.dirty = true;
+  }
+
   ctx.imageSmoothingEnabled = false;
+  const rect = chunk.takeDirtyRect();
+  const x0 = rect.lx0 * ppc;
+  const y0 = rect.ly0 * ppc;
+  const rw = (rect.lx1 - rect.lx0 + 1) * ppc;
+  const rh = (rect.ly1 - rect.ly0 + 1) * ppc;
+  ctx.clearRect(x0, y0, rw, rh);
 
   const ox = chunk.cx * CHUNK_CELLS;
   const oy = chunk.cy * CHUNK_CELLS;
 
-  for (let ly = 0; ly < CHUNK_CELLS; ly++) {
-    for (let lx = 0; lx < CHUNK_CELLS; lx++) {
+  for (let ly = rect.ly0; ly <= rect.ly1; ly++) {
+    for (let lx = rect.lx0; lx <= rect.lx1; lx++) {
       const cell = chunk.get(lx, ly);
       if (!isSolid(cell)) continue;
-      const kind = kindFor(cell);
-      if (!kind) continue;
-      const i = ox + lx;
-      const j = oy + ly;
-      const x = lx * ppc;
-      const y = ly * ppc;
-      const tile = paintAtlas(kind, 77);
-      const n = hash2(i, j, 77);
-      const sx = Math.floor(n * 96) % 96;
-      const sy = Math.floor(hash2(j, i, 91) * 96) % 96;
-      if (tile) {
-        ctx.drawImage(tile, sx, sy, ppc, ppc, x, y, ppc, ppc);
-      } else {
-        const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
-        ctx.fillStyle = paint.fill;
-        ctx.fillRect(x, y, ppc, ppc);
+      const exposedOre = isOre(cell) && isOreExposedAt(world, ox + lx, oy + ly, true);
+      if (exposedOre) {
+        paintSocket(ctx, lx * ppc, ly * ppc, ppc);
+        continue;
       }
-
+      paintCell(ctx, world, cell, ox + lx, oy + ly, lx * ppc, ly * ppc, ppc);
       if (isOre(cell)) {
-        ctx.fillStyle = "rgba(10, 8, 12, 0.45)";
-        ctx.fillRect(x, y, ppc, ppc);
-      }
-
-      const up = isSolid(world.getCell(i, j - 1));
-      const down = isSolid(world.getCell(i, j + 1));
-      const left = isSolid(world.getCell(i - 1, j));
-      const right = isSolid(world.getCell(i + 1, j));
-      const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
-      const edge = Math.max(1, Math.round(ppc * 0.18));
-      ctx.fillStyle = paint.edge;
-      if (!up) ctx.fillRect(x, y, ppc, edge);
-      if (!down) ctx.fillRect(x, y + ppc - edge, ppc, edge);
-      if (!left) ctx.fillRect(x, y, edge, ppc);
-      if (!right) ctx.fillRect(x + ppc - edge, y, edge, ppc);
-      if (!up) {
-        ctx.fillStyle = "rgba(255, 230, 200, 0.16)";
-        ctx.fillRect(x, y, ppc, Math.max(1, edge - 1));
+        paintBakedGem(ctx, cell, lx * ppc, ly * ppc, ppc);
       }
     }
   }
-  chunk.dirty = false;
-  chunkCache.set(chunk, { canvas, gen });
-  return canvas;
+
+  paint.gen = gen;
+  paint.ppc = ppc;
+  chunkCache.set(chunk, paint);
+  return paint.canvas;
+}
+
+function paintSocket(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  ppc: number,
+): void {
+  ctx.fillStyle = "rgba(10, 8, 12, 0.55)";
+  ctx.fillRect(x, y, ppc, ppc);
+}
+
+function paintBakedGem(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  cell: number,
+  x: number,
+  y: number,
+  ppc: number,
+): void {
+  const gem = getGemSprite(cell);
+  if (gem) {
+    ctx.drawImage(gem, x, y, ppc, ppc);
+    return;
+  }
+  const paint = materialPaint(cell);
+  ctx.fillStyle = paint.fill;
+  ctx.fillRect(x + ppc * 0.2, y + ppc * 0.2, ppc * 0.6, ppc * 0.6);
+}
+
+function paintCell(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  world: TerrainWorld,
+  cell: number,
+  i: number,
+  j: number,
+  x: number,
+  y: number,
+  ppc: number,
+): void {
+  const kind = kindFor(cell);
+  const tile = kind ? paintAtlas(kind, 77) : null;
+  const n = hash2(i, j, 77);
+  const sx = Math.floor(n * 96) % 96;
+  const sy = Math.floor(hash2(j, i, 91) * 96) % 96;
+  if (tile) {
+    ctx.drawImage(tile, sx, sy, ppc, ppc, x, y, ppc, ppc);
+  } else {
+    const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
+    ctx.fillStyle = paint.fill;
+    ctx.fillRect(x, y, ppc, ppc);
+  }
+  if (isOre(cell)) {
+    ctx.fillStyle = "rgba(10, 8, 12, 0.35)";
+    ctx.fillRect(x, y, ppc, ppc);
+  }
+  const up = peekSolid(world, i, j - 1);
+  const down = peekSolid(world, i, j + 1);
+  const left = peekSolid(world, i - 1, j);
+  const right = peekSolid(world, i + 1, j);
+  const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
+  const edge = Math.max(1, Math.round(ppc * 0.18));
+  ctx.fillStyle = paint.edge;
+  if (!up) ctx.fillRect(x, y, ppc, edge);
+  if (!down) ctx.fillRect(x, y + ppc - edge, ppc, edge);
+  if (!left) ctx.fillRect(x, y, edge, ppc);
+  if (!right) ctx.fillRect(x + ppc - edge, y, edge, ppc);
 }
 
 const gemCache = new Map<number, OffscreenCanvas | HTMLCanvasElement>();

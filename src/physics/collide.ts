@@ -7,7 +7,7 @@ import {
   MINER_RESTITUTION,
   WORLD_WIDTH,
 } from "../game/constants";
-import { isSolid } from "../terrain/materials";
+import { isBlocking } from "../terrain/blocking";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { MinerBody } from "./MinerBody";
 import { ContourCache } from "./contourCache";
@@ -90,7 +90,7 @@ function nearestEmptyCell(
 ): { x: number; y: number } | null {
   const i0 = Math.floor(x / CELL);
   const j0 = Math.floor(y / CELL);
-  if (!isSolid(world.getCell(i0, j0))) {
+  if (!isBlocking(world, i0, j0)) {
     return { x, y };
   }
   let best: { x: number; y: number; d2: number } | null = null;
@@ -98,7 +98,7 @@ function nearestEmptyCell(
     for (let dj = -r; dj <= r; dj++) {
       for (let di = -r; di <= r; di++) {
         if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
-        if (isSolid(world.getCell(i0 + di, j0 + dj))) continue;
+        if (isBlocking(world, i0 + di, j0 + dj)) continue;
         const cx = (i0 + di + 0.5) * CELL;
         const cy = (j0 + dj + 0.5) * CELL;
         const d2 = (cx - x) * (cx - x) + (cy - y) * (cy - y);
@@ -111,7 +111,7 @@ function nearestEmptyCell(
 }
 
 function escapeIfBuried(body: MinerBody, world: TerrainWorld): void {
-  if (!world.isSolidWorld(body.x, body.y)) return;
+  if (!world.isBlockingWorld(body.x, body.y)) return;
   const target = nearestEmptyCell(world, body.x, body.y);
   if (!target) {
     body.y -= body.radius * 2;

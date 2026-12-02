@@ -12,10 +12,19 @@ import {
 } from "../game/constants";
 import { nowMs } from "../game/perf";
 import { generateCell } from "./generate";
+import { isBlocking } from "./blocking";
 import { Cell, isOre, isSolid } from "./materials";
 
 export function packChunkKey(cx: number, cy: number): number {
   return ((cy + 0x80000) << 3) | (cx & 7);
+}
+
+export interface DirtyRect {
+  lx0: number;
+  ly0: number;
+  lx1: number;
+  ly1: number;
+  all: boolean;
 }
 
 export class Chunk {
@@ -23,6 +32,12 @@ export class Chunk {
   readonly cy: number;
   readonly cells: Uint8Array;
   dirty = true;
+  /** When true the whole chunk raster must be rebuilt. */
+  dirtyAll = true;
+  dirtyLx0 = 0;
+  dirtyLy0 = 0;
+  dirtyLx1 = CHUNK_CELLS - 1;
+  dirtyLy1 = CHUNK_CELLS - 1;
   /** Incremented on any cell mutation; neighbors may also bump at borders. */
   revision = 1;
   /** Raster cache is owned by the renderer; the world only flags dirtiness. */
@@ -54,9 +69,69 @@ export class Chunk {
     const prev = this.cells[idx]!;
     if (prev === value) return;
     this.cells[idx] = value;
-    this.dirty = true;
+    this.markDirtyCell(lx, ly);
     this.revision++;
     if (isOre(prev) || isOre(value)) this.rewriteOre(lx, ly, prev, value);
+  }
+
+  markDirtyCell(lx: number, ly: number, radius = 1): void {
+    this.dirty = true;
+    if (this.dirtyAll) return;
+    const x0 = Math.max(0, lx - radius);
+    const y0 = Math.max(0, ly - radius);
+    const x1 = Math.min(CHUNK_CELLS - 1, lx + radius);
+    const y1 = Math.min(CHUNK_CELLS - 1, ly + radius);
+    if (this.dirtyLx1 < this.dirtyLx0) {
+      this.dirtyLx0 = x0;
+      this.dirtyLy0 = y0;
+      this.dirtyLx1 = x1;
+      this.dirtyLy1 = y1;
+      return;
+    }
+    this.dirtyLx0 = Math.min(this.dirtyLx0, x0);
+    this.dirtyLy0 = Math.min(this.dirtyLy0, y0);
+    this.dirtyLx1 = Math.max(this.dirtyLx1, x1);
+    this.dirtyLy1 = Math.max(this.dirtyLy1, y1);
+  }
+
+  markDirtyEdge(side: "left" | "right" | "top" | "bottom"): void {
+    this.dirty = true;
+    if (this.dirtyAll) return;
+    if (side === "left") {
+      this.dirtyLx0 = 0;
+      this.dirtyLx1 = Math.max(this.dirtyLx1 < this.dirtyLx0 ? 0 : this.dirtyLx1, 1);
+      this.dirtyLy0 = 0;
+      this.dirtyLy1 = CHUNK_CELLS - 1;
+    } else if (side === "right") {
+      this.dirtyLx0 = Math.min(this.dirtyLx1 < this.dirtyLx0 ? CHUNK_CELLS - 2 : this.dirtyLx0, CHUNK_CELLS - 2);
+      this.dirtyLx1 = CHUNK_CELLS - 1;
+      this.dirtyLy0 = 0;
+      this.dirtyLy1 = CHUNK_CELLS - 1;
+    } else if (side === "top") {
+      this.dirtyLy0 = 0;
+      this.dirtyLy1 = Math.max(this.dirtyLy1 < this.dirtyLy0 ? 0 : this.dirtyLy1, 1);
+      this.dirtyLx0 = 0;
+      this.dirtyLx1 = CHUNK_CELLS - 1;
+    } else {
+      this.dirtyLy0 = Math.min(this.dirtyLy1 < this.dirtyLy0 ? CHUNK_CELLS - 2 : this.dirtyLy0, CHUNK_CELLS - 2);
+      this.dirtyLy1 = CHUNK_CELLS - 1;
+      this.dirtyLx0 = 0;
+      this.dirtyLx1 = CHUNK_CELLS - 1;
+    }
+  }
+
+  takeDirtyRect(): DirtyRect {
+    const all = this.dirtyAll || this.dirtyLx1 < this.dirtyLx0;
+    const rect: DirtyRect = all
+      ? { lx0: 0, ly0: 0, lx1: CHUNK_CELLS - 1, ly1: CHUNK_CELLS - 1, all: true }
+      : { lx0: this.dirtyLx0, ly0: this.dirtyLy0, lx1: this.dirtyLx1, ly1: this.dirtyLy1, all: false };
+    this.dirty = false;
+    this.dirtyAll = false;
+    this.dirtyLx0 = CHUNK_CELLS;
+    this.dirtyLy0 = CHUNK_CELLS;
+    this.dirtyLx1 = -1;
+    this.dirtyLy1 = -1;
+    return rect;
   }
 
   private rewriteOre(lx: number, ly: number, prev: number, value: number): void {
@@ -102,6 +177,21 @@ export class TerrainWorld {
     return this.chunks.get(packChunkKey(cx, cy));
   }
 
+  /**
+   * Read a cell without generating chunks. Out-of-world X is bedrock.
+   * A missing chunk returns undefined so callers can avoid implicit generation.
+   */
+  peekCell(i: number, j: number): number | undefined {
+    if (i < 0 || i >= WORLD_CELLS_X) return Cell.Bedrock;
+    const cx = Math.floor(i / CHUNK_CELLS);
+    const cy = Math.floor(j / CHUNK_CELLS);
+    const chunk = this.peekChunk(cx, cy);
+    if (!chunk) return undefined;
+    const lx = i - cx * CHUNK_CELLS;
+    const ly = j - cy * CHUNK_CELLS;
+    return chunk.get(lx, ly);
+  }
+
   getCell(i: number, j: number): number {
     if (i < 0 || i >= WORLD_CELLS_X) return Cell.Bedrock;
     const cx = Math.floor(i / CHUNK_CELLS);
@@ -126,18 +216,24 @@ export class TerrainWorld {
     return true;
   }
 
-  /** If a mutated cell sits on a chunk edge, bump the neighbor so contour caches miss. */
+  /** If a mutated cell sits on a chunk edge, bump the neighbor so contour and visual caches miss. */
+  private bumpNeighbor(cx: number, cy: number, edge?: "left" | "right" | "top" | "bottom"): void {
+    const n = this.peekChunk(cx, cy);
+    if (!n) return;
+    n.revision++;
+    if (edge) n.markDirtyEdge(edge);
+    else n.markDirtyCell(16, 16, 16);
+  }
+
   private bumpBorderNeighbors(cx: number, cy: number, lx: number, ly: number): void {
-    if (lx === 0) this.peekChunk(cx - 1, cy) && (this.peekChunk(cx - 1, cy)!.revision++);
-    if (lx === CHUNK_CELLS - 1) this.peekChunk(cx + 1, cy) && (this.peekChunk(cx + 1, cy)!.revision++);
-    if (ly === 0) this.peekChunk(cx, cy - 1) && (this.peekChunk(cx, cy - 1)!.revision++);
-    if (ly === CHUNK_CELLS - 1) this.peekChunk(cx, cy + 1) && (this.peekChunk(cx, cy + 1)!.revision++);
-    if (lx === 0 && ly === 0) this.peekChunk(cx - 1, cy - 1) && (this.peekChunk(cx - 1, cy - 1)!.revision++);
-    if (lx === CHUNK_CELLS - 1 && ly === 0) this.peekChunk(cx + 1, cy - 1) && (this.peekChunk(cx + 1, cy - 1)!.revision++);
-    if (lx === 0 && ly === CHUNK_CELLS - 1) this.peekChunk(cx - 1, cy + 1) && (this.peekChunk(cx - 1, cy + 1)!.revision++);
-    if (lx === CHUNK_CELLS - 1 && ly === CHUNK_CELLS - 1) {
-      this.peekChunk(cx + 1, cy + 1) && (this.peekChunk(cx + 1, cy + 1)!.revision++);
-    }
+    if (lx === 0) this.bumpNeighbor(cx - 1, cy, "right");
+    if (lx === CHUNK_CELLS - 1) this.bumpNeighbor(cx + 1, cy, "left");
+    if (ly === 0) this.bumpNeighbor(cx, cy - 1, "bottom");
+    if (ly === CHUNK_CELLS - 1) this.bumpNeighbor(cx, cy + 1, "top");
+    if (lx === 0 && ly === 0) this.bumpNeighbor(cx - 1, cy - 1);
+    if (lx === CHUNK_CELLS - 1 && ly === 0) this.bumpNeighbor(cx + 1, cy - 1);
+    if (lx === 0 && ly === CHUNK_CELLS - 1) this.bumpNeighbor(cx - 1, cy + 1);
+    if (lx === CHUNK_CELLS - 1 && ly === CHUNK_CELLS - 1) this.bumpNeighbor(cx + 1, cy + 1);
   }
 
   getChunk(cx: number, cy: number): Chunk {
@@ -324,6 +420,10 @@ export class TerrainWorld {
 
   isSolidWorld(x: number, y: number): boolean {
     return isSolid(this.getCell(Math.floor(x / CELL), Math.floor(y / CELL)));
+  }
+
+  isBlockingWorld(x: number, y: number): boolean {
+    return isBlocking(this, Math.floor(x / CELL), Math.floor(y / CELL));
   }
 
   /**

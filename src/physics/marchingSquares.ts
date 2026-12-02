@@ -1,5 +1,5 @@
 import { CELL } from "../game/constants";
-import { isSolid } from "../terrain/materials";
+import { isBlocking } from "../terrain/blocking";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 
 export interface Segment {
@@ -92,10 +92,10 @@ export function buildLocalContoursInto(
 
   for (let j = j0; j < j1; j++) {
     for (let i = i0; i < i1; i++) {
-      const tl = isSolid(world.getCell(i, j)) ? 1 : 0;
-      const tr = isSolid(world.getCell(i + 1, j)) ? 1 : 0;
-      const br = isSolid(world.getCell(i + 1, j + 1)) ? 1 : 0;
-      const bl = isSolid(world.getCell(i, j + 1)) ? 1 : 0;
+      const tl = isBlocking(world, i, j) ? 1 : 0;
+      const tr = isBlocking(world, i + 1, j) ? 1 : 0;
+      const br = isBlocking(world, i + 1, j + 1) ? 1 : 0;
+      const bl = isBlocking(world, i, j + 1) ? 1 : 0;
       const idx = tl | (tr << 1) | (br << 2) | (bl << 3);
       if (idx === 0 || idx === 15) continue;
       const x0 = (i + 0.5) * CELL;
