@@ -130,7 +130,9 @@ describe("TerrainWorld chunks", () => {
     world.setCell(15, 15, Cell.OreGold);
     world.setCell(WALL_CELLS - 1, 15, Cell.Bedrock);
     const got = world.collectOresAt(15.5 * CELL, 15.5 * CELL, 8);
-    expect(got).toEqual([Cell.OreGold]);
+    expect(got.map((g) => g.cell)).toEqual([Cell.OreGold]);
+    expect(got[0]!.x).toBeCloseTo(15.5 * CELL, 5);
+    expect(got[0]!.y).toBeCloseTo(15.5 * CELL, 5);
     expect(world.getCell(15, 15)).toBe(Cell.Empty);
     expect(world.getCell(WALL_CELLS - 1, 15)).toBe(Cell.Bedrock);
   });

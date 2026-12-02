@@ -96,23 +96,23 @@ export interface MaterialPaint {
 export function materialPaint(cell: number): MaterialPaint {
   switch (cell) {
     case Cell.Soil:
-      return { fill: "#8a5a2b", speckle: "#c4a06a", edge: "#3d210e" };
+      return { fill: "#C9A887", speckle: "#D8C0A0", edge: "#B08E6E" };
     case Cell.Clay:
-      return { fill: "#b04a3a", speckle: "#d9886a", edge: "#5a1c16" };
+      return { fill: "#C08A78", speckle: "#D4A898", edge: "#A87264" };
     case Cell.Rock:
-      return { fill: "#6a6e78", speckle: "#b0b4bc", edge: "#2a2c34" };
+      return { fill: "#8E939C", speckle: "#A8ADB6", edge: "#747882" };
     case Cell.HardRock:
-      return { fill: "#2e3a52", speckle: "#6a88a8", edge: "#10182a" };
+      return { fill: "#6A7384", speckle: "#8892A0", edge: "#545C6A" };
     case Cell.Bedrock:
-      return { fill: "#16141c", speckle: "#3a3844", edge: "#05040a" };
+      return { fill: "#3E3D42", speckle: "#55545A", edge: "#2A292E" };
     case Cell.OreCopper:
-      return { fill: "#c56a2d", speckle: "#f0a24a", edge: "#7a3a12", glow: "#ffb060" };
+      return { fill: "#E08A4A", speckle: "#F0B078", edge: "#C46E32", glow: "#F0A060" };
     case Cell.OreSilver:
-      return { fill: "#9eb6c8", speckle: "#e8f4ff", edge: "#4a6578", glow: "#c8e8ff" };
+      return { fill: "#D4DEE8", speckle: "#F4F8FC", edge: "#9AB0C0", glow: "#E0ECF6" };
     case Cell.OreGold:
-      return { fill: "#e0b025", speckle: "#ffe789", edge: "#7a5a08", glow: "#ffd45a" };
+      return { fill: "#E8C04A", speckle: "#FFE889", edge: "#C4A030", glow: "#F0D46A" };
     case Cell.OreCrystal:
-      return { fill: "#b44ad8", speckle: "#f0a0ff", edge: "#5a1878", glow: "#e090ff" };
+      return { fill: "#C46AD4", speckle: "#E8A8F0", edge: "#A44AB8", glow: "#E090F0" };
     default:
       return { fill: "#000000", speckle: "#000000", edge: "#000000" };
   }

@@ -125,7 +125,7 @@ window.addEventListener("keydown", (e) => {
 function compositeAndDrawUi(): void {
   ctx!.setTransform(1, 0, 0, 1, 0, 0);
   ctx!.clearRect(0, 0, canvas.width, canvas.height);
-  ctx!.fillStyle = "#12110f";
+  ctx!.fillStyle = "#E8E4DC";
   ctx!.fillRect(0, 0, canvas.width, canvas.height);
   if (worldSurf) {
     ctx!.imageSmoothingEnabled = true;

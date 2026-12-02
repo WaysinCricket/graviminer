@@ -6,7 +6,7 @@ A portrait casual physics mining game. You only dig. The miner is a rigid body â
 
 Live site (current `main`): **https://WaysinCricket.github.io/graviminer/**
 
-v0.3 work lives on the `v0.3-bedrock` branch and is meant to land via a PR onto `main`, leaving `main` as the rollback. See [REPORT-v0.3.md](REPORT-v0.3.md). v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
+v0.4 is a visual / UI upgrade on top of v0.3. Work lives on the `v0.4-visual` branch and is meant to land via a PR onto `main`, leaving `main` as the rollback. See [REPORT-v0.4.md](REPORT-v0.4.md). v0.3 notes are in [REPORT-v0.3.md](REPORT-v0.3.md); v0.2 notes are in [REPORT-v0.2.md](REPORT-v0.2.md).
 
 ---
 
@@ -78,7 +78,8 @@ Physics uses a fixed 120 Hz step, a speed cap, and several contact iterations so
 - Getting tightly wedged in a V-notch is damped and nudged; an extreme pinch can take a moment to settle.
 - Optional procedural SFX may stay silent until the browser grants audio after a tap. There is still no WeChat mini-game package â€” only the expanded adapter hook.
 - The title-screen preview is a carved hollow, not a full attract-mode demo.
-- Phone-frame-rate numbers were not measured in this tree. Linux-box Chrome Canvas figures are in [REPORT-v0.3.md](REPORT-v0.3.md); they are not phone results.
+- Phone-frame-rate numbers were not measured in this tree. Linux-box Chrome Canvas figures are in [REPORT-v0.4.md](REPORT-v0.4.md); they are not phone results.
+- Terrain silhouettes are still cell-based at 4 world units; visual corner softening does not change collision.
 
 ## License
 
