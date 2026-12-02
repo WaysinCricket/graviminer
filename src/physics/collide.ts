@@ -1,0 +1,238 @@
+import {
+  CELL,
+  CONTACT_ITERATIONS,
+  CONTACT_SLOP,
+  CORRECTION_PERCENT,
+  MINER_FRICTION,
+  MINER_RESTITUTION,
+  WORLD_WIDTH,
+} from "../game/constants";
+import { isSolid } from "../terrain/materials";
+import type { TerrainWorld } from "../terrain/TerrainWorld";
+import type { MinerBody } from "./MinerBody";
+import { buildLocalContours } from "./marchingSquares";
+
+export interface Contact {
+  nx: number;
+  ny: number;
+  pen: number;
+  px: number;
+  py: number;
+}
+
+function circleSegment(
+  cx: number,
+  cy: number,
+  r: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): Contact | null {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const len2 = abx * abx + aby * aby;
+  let t = 0;
+  if (len2 > 1e-8) {
+    t = ((cx - ax) * abx + (cy - ay) * aby) / len2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+  }
+  const qx = ax + abx * t;
+  const qy = ay + aby * t;
+  let dx = cx - qx;
+  let dy = cy - qy;
+  const dist2 = dx * dx + dy * dy;
+  if (dist2 > r * r) return null;
+  let dist = Math.sqrt(dist2);
+  let nx: number;
+  let ny: number;
+  if (dist < 1e-6) {
+    const sx = -aby;
+    const sy = abx;
+    const sl = Math.hypot(sx, sy) || 1;
+    nx = sx / sl;
+    ny = sy / sl;
+    dist = 0;
+  } else {
+    nx = dx / dist;
+    ny = dy / dist;
+  }
+  return { nx, ny, pen: r - dist, px: qx, py: qy };
+}
+
+function nearestEmptyCell(
+  world: TerrainWorld,
+  x: number,
+  y: number,
+  maxR = 32,
+): { x: number; y: number } | null {
+  const i0 = Math.floor(x / CELL);
+  const j0 = Math.floor(y / CELL);
+  if (!isSolid(world.getCell(i0, j0))) {
+    return { x, y };
+  }
+  let best: { x: number; y: number; d2: number } | null = null;
+  for (let r = 1; r <= maxR; r++) {
+    for (let dj = -r; dj <= r; dj++) {
+      for (let di = -r; di <= r; di++) {
+        if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+        if (isSolid(world.getCell(i0 + di, j0 + dj))) continue;
+        const cx = (i0 + di + 0.5) * CELL;
+        const cy = (j0 + dj + 0.5) * CELL;
+        const d2 = (cx - x) * (cx - x) + (cy - y) * (cy - y);
+        if (!best || d2 < best.d2) best = { x: cx, y: cy, d2 };
+      }
+    }
+    if (best) break;
+  }
+  return best;
+}
+
+function escapeIfBuried(body: MinerBody, world: TerrainWorld): void {
+  if (!world.isSolidWorld(body.x, body.y)) return;
+  const target = nearestEmptyCell(world, body.x, body.y);
+  if (!target) {
+    body.y -= body.radius * 2;
+    return;
+  }
+  const dx = target.x - body.x;
+  const dy = target.y - body.y;
+  const len = Math.hypot(dx, dy) || 1;
+  body.x = target.x;
+  body.y = target.y;
+  body.vx += (dx / len) * 20;
+  body.vy += (dy / len) * 20;
+}
+
+function resolveContact(body: MinerBody, c: Contact, dt: number): void {
+  const { nx, ny } = c;
+  const correction = Math.max(c.pen - CONTACT_SLOP, 0) * CORRECTION_PERCENT;
+  body.x += nx * correction;
+  body.y += ny * correction;
+
+  const px = c.px;
+  const py = c.py;
+  const vel = body.velocityAt(px, py);
+  const vn = vel.x * nx + vel.y * ny;
+  if (vn < 0) {
+    const rx = px - body.x;
+    const ry = py - body.y;
+    const rCrossN = ry * nx - rx * ny;
+    const inv = body.invMass + rCrossN * rCrossN * body.invInertia;
+    const jn = (-(1 + MINER_RESTITUTION) * vn) / (inv || 1);
+    body.applyImpulse(jn * nx, jn * ny, px, py);
+
+    const vel2 = body.velocityAt(px, py);
+    let tx = vel2.x - (vel2.x * nx + vel2.y * ny) * nx;
+    let ty = vel2.y - (vel2.x * nx + vel2.y * ny) * ny;
+    const tlen = Math.hypot(tx, ty);
+    if (tlen > 1e-6) {
+      tx /= tlen;
+      ty /= tlen;
+      const vt = vel2.x * tx + vel2.y * ty;
+      const rCrossT = ry * tx - rx * ty;
+      const invT = body.invMass + rCrossT * rCrossT * body.invInertia;
+      let jt = -vt / (invT || 1);
+      const maxF = Math.abs(jn) * MINER_FRICTION;
+      if (jt > maxF) jt = maxF;
+      else if (jt < -maxF) jt = -maxF;
+      body.applyImpulse(jt * tx, jt * ty, px, py);
+    }
+  }
+  void dt;
+}
+
+/**
+ * Collide the miner circle against a local marching-squares contour of the mask.
+ * Several iterations plus a buried-center escape keep tight spaces and inversions stable.
+ */
+export function collideMiner(
+  body: MinerBody,
+  world: TerrainWorld,
+  dt: number,
+): Contact[] {
+  body.x = Math.max(body.radius + 1, Math.min(WORLD_WIDTH - body.radius - 1, body.x));
+
+  escapeIfBuried(body, world);
+
+  let last: Contact[] = [];
+  body.grounded = false;
+
+  for (let iter = 0; iter < CONTACT_ITERATIONS; iter++) {
+    const pad = body.radius + CELL * 2;
+    const segments = buildLocalContours(
+      world,
+      body.x - pad,
+      body.y - pad,
+      body.x + pad,
+      body.y + pad,
+    );
+    const contacts: Contact[] = [];
+    for (const s of segments) {
+      const c = circleSegment(body.x, body.y, body.radius, s.ax, s.ay, s.bx, s.by);
+      if (c) contacts.push(c);
+    }
+    last = contacts;
+    if (contacts.length === 0) break;
+
+    let gnx = 0;
+    let gny = 0;
+    for (const c of contacts) {
+      resolveContact(body, c, dt);
+      if (c.ny < -0.2) body.grounded = true;
+      gnx += c.nx;
+      gny += c.ny;
+    }
+
+    // Opposite contacts (wedged in a crack): damp and ease out along the net normal.
+    if (contacts.length >= 3) {
+      const speed = Math.hypot(body.vx, body.vy);
+      if (speed < 40) {
+        body.vx *= 0.7;
+        body.vy *= 0.7;
+        body.omega *= 0.7;
+        const gl = Math.hypot(gnx, gny);
+        if (gl > 0.1) {
+          body.x += (gnx / gl) * 0.35;
+          body.y += (gny / gl) * 0.35;
+        }
+      }
+    }
+  }
+
+  if (body.grounded) {
+    const speed = Math.hypot(body.vx, body.vy);
+    if (speed < 10 && Math.abs(body.omega) < 0.6) {
+      body.vx *= 0.5;
+      body.vy *= 0.5;
+      body.omega *= 0.5;
+    }
+    if (speed < 2.5 && Math.abs(body.omega) < 0.2) {
+      body.vx = 0;
+      body.vy = 0;
+      body.omega = 0;
+    }
+  }
+
+  // Side walls are already bedrock, but clamp anyway if a numerical blip escapes.
+  if (body.x < body.radius) {
+    body.x = body.radius;
+    if (body.vx < 0) body.vx = 0;
+  }
+  if (body.x > WORLD_WIDTH - body.radius) {
+    body.x = WORLD_WIDTH - body.radius;
+    if (body.vx > 0) body.vx = 0;
+  }
+
+  return last;
+}
+
+export function stepMiner(
+  body: MinerBody,
+  world: TerrainWorld,
+  dt: number,
+  gravity?: number,
+): Contact[] {
+  body.integrate(dt, gravity);
+  return collideMiner(body, world, dt);
+}
