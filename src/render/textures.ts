@@ -1,15 +1,29 @@
-import { CELL } from "../game/constants";
-import { isOre, isSolid, materialPaint } from "../terrain/materials";
+import { CHUNK_CELLS } from "../game/constants";
 import { hash2 } from "../terrain/noise";
+import { Cell, isOre, isSolid, materialPaint } from "../terrain/materials";
 import type { Chunk, TerrainWorld } from "../terrain/TerrainWorld";
+import { createSurface, pixelsPerCell, visualGeneration } from "./context";
 
-const cacheCanvases = new WeakMap<Chunk, HTMLCanvasElement>();
+type AtlasKind = "soil" | "clay" | "rock" | "hard" | "bedrock";
 
-function makeCanvas(w: number, h: number): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = w;
-  c.height = h;
-  return c;
+const atlas = new Map<string, OffscreenCanvas | HTMLCanvasElement>();
+const chunkCache = new WeakMap<Chunk, { canvas: OffscreenCanvas | HTMLCanvasElement; gen: number }>();
+
+function kindFor(cell: number): AtlasKind | null {
+  switch (cell) {
+    case Cell.Soil:
+      return "soil";
+    case Cell.Clay:
+      return "clay";
+    case Cell.Rock:
+      return "rock";
+    case Cell.HardRock:
+      return "hard";
+    case Cell.Bedrock:
+      return "bedrock";
+    default:
+      return isOre(cell) ? "rock" : null;
+  }
 }
 
 function shade(hex: string, amount: number): string {
@@ -20,66 +34,198 @@ function shade(hex: string, amount: number): string {
   return `rgb(${r},${g},${b})`;
 }
 
-/** Paint one chunk into an offscreen canvas. Only rebuilt when the chunk is dirty. */
+function paintAtlas(kind: AtlasKind, seed: number): OffscreenCanvas | HTMLCanvasElement | null {
+  const key = `${kind}:${seed}`;
+  const hit = atlas.get(key);
+  if (hit) return hit;
+  const size = 128;
+  const surf = createSurface(size, size);
+  if (!surf) return null;
+  const { canvas, ctx } = surf;
+  const paint =
+    kind === "soil"
+      ? materialPaint(Cell.Soil)
+      : kind === "clay"
+        ? materialPaint(Cell.Clay)
+        : kind === "rock"
+          ? materialPaint(Cell.Rock)
+          : kind === "hard"
+            ? materialPaint(Cell.HardRock)
+            : materialPaint(Cell.Bedrock);
+  ctx.fillStyle = paint.fill;
+  ctx.fillRect(0, 0, size, size);
+  for (let y = 0; y < size; y += 2) {
+    for (let x = 0; x < size; x += 2) {
+      const n = hash2(x + seed, y + seed * 3, seed);
+      if (n > 0.62) {
+        ctx.fillStyle = shade(paint.fill, 18);
+        ctx.fillRect(x, y, 2, 2);
+      } else if (n < 0.22) {
+        ctx.fillStyle = shade(paint.fill, -22);
+        ctx.fillRect(x, y, 2, 2);
+      }
+      if (n > 0.84) {
+        ctx.fillStyle = paint.speckle;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+  if (kind === "rock" || kind === "hard" || kind === "bedrock") {
+    ctx.strokeStyle = paint.edge;
+    ctx.lineWidth = kind === "hard" ? 1.6 : 1.1;
+    ctx.globalAlpha = 0.55;
+    for (let k = 0; k < 18; k++) {
+      const n = hash2(k, seed, 19);
+      ctx.beginPath();
+      ctx.moveTo(n * size, hash2(k, seed, 21) * size);
+      ctx.lineTo(hash2(k, seed, 23) * size, hash2(k, seed, 29) * size);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  atlas.set(key, canvas);
+  return canvas;
+}
+
+/**
+ * Paint one chunk into an offscreen canvas at the current visual scale.
+ * Rebuilt only when the chunk is dirty or the quality scale changes.
+ * Ore cells get a socket; crystals are drawn from the ore index later.
+ */
 export function getChunkCanvas(
   world: TerrainWorld,
   chunk: Chunk,
-): HTMLCanvasElement {
-  let canvas = cacheCanvases.get(chunk);
-  const size = chunk.cells.length > 0 ? Math.sqrt(chunk.cells.length) : 32;
-  const px = size * CELL;
-  if (!canvas) {
-    canvas = makeCanvas(px, px);
-    cacheCanvases.set(chunk, canvas);
-    chunk.dirty = true;
-  }
-  if (!chunk.dirty) return canvas;
+): OffscreenCanvas | HTMLCanvasElement | null {
+  const ppc = pixelsPerCell();
+  const gen = visualGeneration();
+  const prev = chunkCache.get(chunk);
+  if (prev && !chunk.dirty && prev.gen === gen) return prev.canvas;
 
-  const ctx = canvas.getContext("2d")!;
+  const px = CHUNK_CELLS * ppc;
+  const surf = createSurface(px, px);
+  if (!surf) return prev?.canvas ?? null;
+  const { canvas, ctx } = surf;
   ctx.clearRect(0, 0, px, px);
-  const ox = chunk.cx * size;
-  const oy = chunk.cy * size;
-  for (let ly = 0; ly < size; ly++) {
-    for (let lx = 0; lx < size; lx++) {
+  ctx.imageSmoothingEnabled = false;
+
+  const ox = chunk.cx * CHUNK_CELLS;
+  const oy = chunk.cy * CHUNK_CELLS;
+
+  for (let ly = 0; ly < CHUNK_CELLS; ly++) {
+    for (let lx = 0; lx < CHUNK_CELLS; lx++) {
       const cell = chunk.get(lx, ly);
       if (!isSolid(cell)) continue;
+      const kind = kindFor(cell);
+      if (!kind) continue;
       const i = ox + lx;
       const j = oy + ly;
-      const paint = materialPaint(cell);
+      const x = lx * ppc;
+      const y = ly * ppc;
+      const tile = paintAtlas(kind, 77);
       const n = hash2(i, j, 77);
-      const x = lx * CELL;
-      const y = ly * CELL;
-      ctx.fillStyle = n > 0.7 ? shade(paint.fill, 14) : n < 0.22 ? shade(paint.fill, -16) : paint.fill;
-      ctx.fillRect(x, y, CELL, CELL);
-      if (n > 0.55) {
-        ctx.fillStyle = paint.speckle;
-        ctx.fillRect(x + (n * 13) % (CELL - 1), y + (n * 27) % (CELL - 1), 1, 1);
+      const sx = Math.floor(n * 96) % 96;
+      const sy = Math.floor(hash2(j, i, 91) * 96) % 96;
+      if (tile) {
+        ctx.drawImage(tile, sx, sy, ppc, ppc, x, y, ppc, ppc);
+      } else {
+        const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
+        ctx.fillStyle = paint.fill;
+        ctx.fillRect(x, y, ppc, ppc);
+      }
+
+      if (isOre(cell)) {
+        ctx.fillStyle = "rgba(10, 8, 12, 0.45)";
+        ctx.fillRect(x, y, ppc, ppc);
       }
 
       const up = isSolid(world.getCell(i, j - 1));
       const down = isSolid(world.getCell(i, j + 1));
       const left = isSolid(world.getCell(i - 1, j));
       const right = isSolid(world.getCell(i + 1, j));
+      const paint = materialPaint(isOre(cell) ? Cell.Rock : cell);
+      const edge = Math.max(1, Math.round(ppc * 0.18));
       ctx.fillStyle = paint.edge;
-      if (!up) ctx.fillRect(x, y, CELL, 1);
-      if (!down) ctx.fillRect(x, y + CELL - 1, CELL, 1);
-      if (!left) ctx.fillRect(x, y, 1, CELL);
-      if (!right) ctx.fillRect(x + CELL - 1, y, 1, CELL);
-
-      if (isOre(cell) && paint.glow) {
-        ctx.fillStyle = paint.glow;
-        ctx.globalAlpha = 0.55;
-        ctx.beginPath();
-        ctx.arc(x + CELL / 2, y + CELL / 2, CELL * 0.55, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.beginPath();
-        ctx.arc(x + CELL / 2, y + CELL / 2, CELL * 0.22, 0, Math.PI * 2);
-        ctx.fill();
+      if (!up) ctx.fillRect(x, y, ppc, edge);
+      if (!down) ctx.fillRect(x, y + ppc - edge, ppc, edge);
+      if (!left) ctx.fillRect(x, y, edge, ppc);
+      if (!right) ctx.fillRect(x + ppc - edge, y, edge, ppc);
+      if (!up) {
+        ctx.fillStyle = "rgba(255, 230, 200, 0.16)";
+        ctx.fillRect(x, y, ppc, Math.max(1, edge - 1));
       }
     }
   }
   chunk.dirty = false;
+  chunkCache.set(chunk, { canvas, gen });
   return canvas;
 }
 
+const gemCache = new Map<number, OffscreenCanvas | HTMLCanvasElement>();
+
+/** Crisp crystal sprite for a given ore type, generated once. */
+export function getGemSprite(cell: number): OffscreenCanvas | HTMLCanvasElement | null {
+  const hit = gemCache.get(cell);
+  if (hit) return hit;
+  const paint = materialPaint(cell);
+  const surf = createSurface(48, 48);
+  if (!surf) return null;
+  const { canvas, ctx } = surf;
+  ctx.translate(24, 24);
+  ctx.fillStyle = paint.edge;
+  crystalPath(ctx, cell, 15);
+  ctx.fill();
+  ctx.fillStyle = paint.fill;
+  crystalPath(ctx, cell, 12);
+  ctx.fill();
+  ctx.fillStyle = paint.speckle;
+  crystalPath(ctx, cell, 6);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.7)";
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-3, -8);
+  ctx.lineTo(-1, 2);
+  ctx.stroke();
+  gemCache.set(cell, canvas);
+  return canvas;
+}
+
+function crystalPath(
+  ctx: OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D,
+  cell: number,
+  r: number,
+): void {
+  ctx.beginPath();
+  if (cell === Cell.OreCrystal) {
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i - Math.PI / 6;
+      const x = Math.cos(a) * r;
+      const y = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+  } else if (cell === Cell.OreGold) {
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.7, -r * 0.15);
+    ctx.lineTo(r * 0.55, r);
+    ctx.lineTo(-r * 0.55, r);
+    ctx.lineTo(-r * 0.7, -r * 0.15);
+  } else if (cell === Cell.OreSilver) {
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.85, 0);
+    ctx.lineTo(0, r);
+    ctx.lineTo(-r * 0.85, 0);
+  } else {
+    ctx.moveTo(0, -r);
+    ctx.lineTo(r * 0.75, r * 0.2);
+    ctx.lineTo(r * 0.25, r);
+    ctx.lineTo(-r * 0.55, r * 0.35);
+    ctx.lineTo(-r * 0.7, -r * 0.2);
+  }
+  ctx.closePath();
+}
+
+export function clearTextureCaches(): void {
+  atlas.clear();
+  gemCache.clear();
+}

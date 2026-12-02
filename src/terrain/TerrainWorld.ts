@@ -2,21 +2,33 @@ import {
   CELL,
   CHUNK_CELLS,
   CHUNK_SIZE,
+  EVICTED_SET_CAP,
   KEEP_CHUNKS_ABOVE,
   KEEP_CHUNKS_BELOW,
+  PREFETCH_CHUNKS_BELOW,
+  PREFETCH_CHUNKS_PER_PUMP,
   WORLD_CHUNKS_X,
   WORLD_CELLS_X,
 } from "../game/constants";
+import { nowMs } from "../game/perf";
 import { generateCell } from "./generate";
 import { Cell, isOre, isSolid } from "./materials";
+
+export function packChunkKey(cx: number, cy: number): number {
+  return ((cy + 0x80000) << 3) | (cx & 7);
+}
 
 export class Chunk {
   readonly cx: number;
   readonly cy: number;
   readonly cells: Uint8Array;
   dirty = true;
+  /** Incremented on any cell mutation; neighbors may also bump at borders. */
+  revision = 1;
   /** Raster cache is owned by the renderer; the world only flags dirtiness. */
   cache: unknown = null;
+  /** Packed local ore coordinates: lx | (ly << 8) | (cell << 16). */
+  ores: number[] = [];
 
   constructor(cx: number, cy: number, seed: number) {
     this.cx = cx;
@@ -26,7 +38,9 @@ export class Chunk {
     const oy = cy * CHUNK_CELLS;
     for (let ly = 0; ly < CHUNK_CELLS; ly++) {
       for (let lx = 0; lx < CHUNK_CELLS; lx++) {
-        this.cells[ly * CHUNK_CELLS + lx] = generateCell(ox + lx, oy + ly, seed);
+        const cell = generateCell(ox + lx, oy + ly, seed);
+        this.cells[ly * CHUNK_CELLS + lx] = cell;
+        if (isOre(cell)) this.ores.push(lx | (ly << 8) | (cell << 16));
       }
     }
   }
@@ -37,21 +51,40 @@ export class Chunk {
 
   set(lx: number, ly: number, value: number): void {
     const idx = ly * CHUNK_CELLS + lx;
-    if (this.cells[idx] !== value) {
-      this.cells[idx] = value;
-      this.dirty = true;
-    }
+    const prev = this.cells[idx]!;
+    if (prev === value) return;
+    this.cells[idx] = value;
+    this.dirty = true;
+    this.revision++;
+    if (isOre(prev) || isOre(value)) this.rewriteOre(lx, ly, prev, value);
   }
-}
 
-function key(cx: number, cy: number): string {
-  return `${cx},${cy}`;
+  private rewriteOre(lx: number, ly: number, prev: number, value: number): void {
+    if (isOre(prev)) {
+      const packBase = lx | (ly << 8);
+      for (let i = this.ores.length - 1; i >= 0; i--) {
+        if ((this.ores[i]! & 0xffff) === packBase) {
+          this.ores.splice(i, 1);
+          break;
+        }
+      }
+    }
+    if (isOre(value)) this.ores.push(lx | (ly << 8) | (value << 16));
+  }
 }
 
 export class TerrainWorld {
   readonly seed: number;
-  readonly chunks = new Map<string, Chunk>();
-  private readonly evicted = new Set<string>();
+  readonly chunks = new Map<number, Chunk>();
+  /** Last map-generation cost, milliseconds, for the perf HUD. */
+  lastMapGenMs = 0;
+  lastGenerated = 0;
+
+  private readonly evicted = new Set<number>();
+  private evictedOrder: number[] = [];
+  private lastMinY: number | null = null;
+  private lastMaxY: number | null = null;
+  private prefetchQ: number[] = [];
 
   constructor(seed: number) {
     this.seed = seed;
@@ -63,6 +96,10 @@ export class TerrainWorld {
 
   worldToCell(x: number, y: number): { i: number; j: number } {
     return { i: Math.floor(x / CELL), j: Math.floor(y / CELL) };
+  }
+
+  peekChunk(cx: number, cy: number): Chunk | undefined {
+    return this.chunks.get(packChunkKey(cx, cy));
   }
 
   getCell(i: number, j: number): number {
@@ -85,29 +122,71 @@ export class TerrainWorld {
     const prev = chunk.get(lx, ly);
     if (prev === value) return false;
     chunk.set(lx, ly, value);
+    this.bumpBorderNeighbors(cx, cy, lx, ly);
     return true;
   }
 
+  /** If a mutated cell sits on a chunk edge, bump the neighbor so contour caches miss. */
+  private bumpBorderNeighbors(cx: number, cy: number, lx: number, ly: number): void {
+    if (lx === 0) this.peekChunk(cx - 1, cy) && (this.peekChunk(cx - 1, cy)!.revision++);
+    if (lx === CHUNK_CELLS - 1) this.peekChunk(cx + 1, cy) && (this.peekChunk(cx + 1, cy)!.revision++);
+    if (ly === 0) this.peekChunk(cx, cy - 1) && (this.peekChunk(cx, cy - 1)!.revision++);
+    if (ly === CHUNK_CELLS - 1) this.peekChunk(cx, cy + 1) && (this.peekChunk(cx, cy + 1)!.revision++);
+    if (lx === 0 && ly === 0) this.peekChunk(cx - 1, cy - 1) && (this.peekChunk(cx - 1, cy - 1)!.revision++);
+    if (lx === CHUNK_CELLS - 1 && ly === 0) this.peekChunk(cx + 1, cy - 1) && (this.peekChunk(cx + 1, cy - 1)!.revision++);
+    if (lx === 0 && ly === CHUNK_CELLS - 1) this.peekChunk(cx - 1, cy + 1) && (this.peekChunk(cx - 1, cy + 1)!.revision++);
+    if (lx === CHUNK_CELLS - 1 && ly === CHUNK_CELLS - 1) {
+      this.peekChunk(cx + 1, cy + 1) && (this.peekChunk(cx + 1, cy + 1)!.revision++);
+    }
+  }
+
   getChunk(cx: number, cy: number): Chunk {
-    const k = key(cx, cy);
+    const k = packChunkKey(cx, cy);
     let chunk = this.chunks.get(k);
     if (!chunk) {
+      const t0 = nowMs();
       chunk = new Chunk(cx, cy, this.seed);
+      this.lastMapGenMs += nowMs() - t0;
+      this.lastGenerated++;
       this.chunks.set(k, chunk);
-      this.evicted.delete(k);
+      this.forgetEvicted(k);
     }
     return chunk;
   }
 
-  /** Load a vertical window of chunks around a world Y and drop the rest. */
+  private windowIsReady(minY: number, maxY: number): boolean {
+    if (this.lastMinY === null || this.lastMaxY === null) return false;
+    if (this.lastMinY > minY || this.lastMaxY < maxY) return false;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = 0; x < WORLD_CHUNKS_X; x++) {
+        if (!this.chunks.has(packChunkKey(x, y))) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Load a vertical window of chunks around a world Y and drop the rest.
+   * No-ops when the miner is still inside a sufficient, fully loaded window.
+   */
   syncWindow(worldY: number): void {
     const cy = Math.floor(worldY / CHUNK_SIZE);
     const minY = cy - KEEP_CHUNKS_ABOVE;
     const maxY = cy + KEEP_CHUNKS_BELOW;
+    if (this.windowIsReady(minY, maxY)) {
+      this.enqueuePrefetch(maxY + 1, maxY + PREFETCH_CHUNKS_BELOW);
+      return;
+    }
+
+    this.lastMapGenMs = 0;
+    this.lastGenerated = 0;
+
+    const keepMin = minY;
+    const keepMax = maxY + PREFETCH_CHUNKS_BELOW;
     for (const [k, chunk] of this.chunks) {
-      if (chunk.cy < minY || chunk.cy > maxY || chunk.cx < 0 || chunk.cx >= WORLD_CHUNKS_X) {
+      if (chunk.cy < keepMin || chunk.cy > keepMax || chunk.cx < 0 || chunk.cx >= WORLD_CHUNKS_X) {
         this.chunks.delete(k);
-        this.evicted.add(k);
+        this.rememberEvicted(k);
       }
     }
     for (let x = 0; x < WORLD_CHUNKS_X; x++) {
@@ -115,14 +194,63 @@ export class TerrainWorld {
         this.getChunk(x, y);
       }
     }
+    this.lastMinY = minY;
+    this.lastMaxY = maxY;
+    this.enqueuePrefetch(maxY + 1, maxY + PREFETCH_CHUNKS_BELOW);
+  }
+
+  private enqueuePrefetch(fromY: number, toY: number): void {
+    for (let y = fromY; y <= toY; y++) {
+      if (!this.prefetchQ.includes(y)) this.prefetchQ.push(y);
+    }
+  }
+
+  /** Generate a few upcoming chunks each frame so a boundary cross is cheap. */
+  pumpPrefetch(budget = PREFETCH_CHUNKS_PER_PUMP): number {
+    let n = 0;
+    this.lastMapGenMs = 0;
+    this.lastGenerated = 0;
+    while (n < budget && this.prefetchQ.length > 0) {
+      const y = this.prefetchQ.shift()!;
+      if (this.lastMinY !== null && this.lastMaxY !== null) {
+        const maxKeep = this.lastMaxY + PREFETCH_CHUNKS_BELOW;
+        if (y < this.lastMinY || y > maxKeep) continue;
+      }
+      for (let x = 0; x < WORLD_CHUNKS_X; x++) {
+        if (!this.chunks.has(packChunkKey(x, y))) {
+          this.getChunk(x, y);
+          n++;
+        }
+      }
+    }
+    return n;
+  }
+
+  private rememberEvicted(k: number): void {
+    if (this.evicted.has(k)) return;
+    this.evicted.add(k);
+    this.evictedOrder.push(k);
+    while (this.evictedOrder.length > EVICTED_SET_CAP) {
+      const old = this.evictedOrder.shift()!;
+      this.evicted.delete(old);
+    }
+  }
+
+  private forgetEvicted(k: number): void {
+    if (!this.evicted.has(k)) return;
+    this.evicted.delete(k);
   }
 
   loadedCount(): number {
     return this.chunks.size;
   }
 
+  evictedCount(): number {
+    return this.evicted.size;
+  }
+
   wasEvicted(cx: number, cy: number): boolean {
-    return this.evicted.has(key(cx, cy));
+    return this.evicted.has(packChunkKey(cx, cy));
   }
 
   forCellsInRect(
@@ -196,6 +324,29 @@ export class TerrainWorld {
 
   isSolidWorld(x: number, y: number): boolean {
     return isSolid(this.getCell(Math.floor(x / CELL), Math.floor(y / CELL)));
+  }
+
+  /**
+   * Collect revision stamps for every chunk overlapping a cell AABB (inclusive).
+   * Used by the collision contour cache to invalidate across chunk borders.
+   */
+  collectChunkRevisions(i0: number, j0: number, i1: number, j1: number, out: Int32Array): number {
+    const cx0 = Math.floor(i0 / CHUNK_CELLS);
+    const cy0 = Math.floor(j0 / CHUNK_CELLS);
+    const cx1 = Math.floor(i1 / CHUNK_CELLS);
+    const cy1 = Math.floor(j1 / CHUNK_CELLS);
+    let n = 0;
+    for (let cy = cy0; cy <= cy1; cy++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        const ch = this.peekChunk(cx, cy);
+        const rev = ch ? ch.revision : -1;
+        if (n < out.length) out[n] = packChunkKey(cx, cy);
+        n++;
+        if (n < out.length) out[n] = rev;
+        n++;
+      }
+    }
+    return n;
   }
 }
 

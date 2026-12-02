@@ -1,25 +1,41 @@
-import { Cell } from "../terrain/materials";
-import { materialPaint } from "../terrain/materials";
-import { surfaceWorldY } from "../terrain/generate";
-import { TerrainWorld } from "../terrain/TerrainWorld";
-import { MinerBody } from "../physics/MinerBody";
-import { stepMiner } from "../physics/collide";
+import { Feedback } from "../audio/feedback";
+import { PointerRouter, type PointerRole } from "../input/PointerRouter";
 import { EnergySystem } from "../mining/EnergySystem";
-import { digAt } from "../mining/DigSystem";
+import { digAt, localDigTarget } from "../mining/DigSystem";
+import { MinerBody } from "../physics/MinerBody";
+import { contourCacheFor, stepMiner } from "../physics/collide";
+import type { HighScore, PlatformAdapter, SafeArea } from "../platform/types";
 import { ParticleSystem } from "../render/particles";
-import type { HighScore, PlatformAdapter } from "../platform/types";
+import { surfaceWorldY } from "../terrain/generate";
+import { Cell, materialPaint } from "../terrain/materials";
+import { TerrainWorld } from "../terrain/TerrainWorld";
+import {
+  allInteractiveButtons,
+  hitButton,
+  layoutDigButtons,
+  viewToWorld,
+  type UiButton,
+  type ViewLayout,
+} from "../ui/layout";
 import {
   CAMERA_FOLLOW,
+  DIG_CELLS_PER_SECOND,
   ENERGY_GRACE,
   FIXED_DT,
   HIGH_SCORE_KEY,
   MAX_FRAME_DT,
+  MAX_PHYSICS_STEPS,
+  PERF_HUD_KEY,
+  QUALITY_KEY,
+  SFX_KEY,
   SURFACE_Y,
   VIEW_HEIGHT,
   VIEW_WIDTH,
   WORLD_WIDTH,
 } from "./constants";
 import type { GameState, Phase } from "./GameState";
+import { nowMs, PerfStats } from "./perf";
+import { parseQuality, QUALITY_PRESETS, type QualityId } from "./quality";
 
 export class Game implements GameState {
   phase: Phase = "title";
@@ -35,8 +51,25 @@ export class Game implements GameState {
   digBlocked = false;
   hintTime = 0;
   pixelRatio = 1;
+  uiPixelRatio = 1;
   newBest = false;
   seed = 1;
+  viewWidth = VIEW_WIDTH;
+  viewHeight = VIEW_HEIGHT;
+  safeView: SafeArea = { top: 0, right: 0, bottom: 0, left: 0 };
+  quality: QualityId = "med";
+  showPerf = false;
+  perf = new PerfStats();
+  sfxOn = true;
+  reticleX = 0;
+  reticleY = 0;
+  hasReticle = false;
+  invalidHint = 0;
+  heldLeft = false;
+  heldForward = false;
+  heldRight = false;
+  pointers = new PointerRouter();
+  feedback: Feedback;
 
   pointerDown = false;
   pointerViewX = 0;
@@ -47,18 +80,35 @@ export class Game implements GameState {
   lastDigY = 0;
   hasLastDig = false;
   highScore: HighScore | null = null;
+  pausedByHide = false;
+  layout: ViewLayout | null = null;
 
   private acc = 0;
+  private digBudget = 0;
   private readonly platform: PlatformAdapter;
+  private lastInvalidBeep = -999;
 
   constructor(platform: PlatformAdapter, seed?: number) {
     this.platform = platform;
+    this.feedback = new Feedback(platform);
     this.energy = new EnergySystem();
     this.world = new TerrainWorld(seed ?? 1);
     this.miner = new MinerBody(WORLD_WIDTH / 2, SURFACE_Y - 80);
+    this.loadPrefs();
     this.snapCamera();
     this.loadHighScore();
     this.preparePreview(seed ?? 0x51a77e11);
+  }
+
+  setLayout(layout: ViewLayout): void {
+    this.layout = layout;
+    this.viewWidth = layout.viewWidth;
+    this.viewHeight = layout.viewHeight;
+    this.safeView = layout.safeView;
+  }
+
+  interactiveButtons(): UiButton[] {
+    return allInteractiveButtons(this.phase, this.viewHeight, this.safeView, this.quality);
   }
 
   /** A quiet title-screen diorama: miner at rest in a carved hollow. */
@@ -74,11 +124,13 @@ export class Game implements GameState {
     this.miner.angle = -0.25;
     this.energy.reset();
     this.particles.clear();
+    this.resetInput();
     this.snapCamera();
     this.phase = "title";
     this.time = 0;
     this.hintTime = 0;
     this.newBest = false;
+    this.pausedByHide = false;
   }
 
   startRun(seed?: number): void {
@@ -101,27 +153,46 @@ export class Game implements GameState {
     this.miner.vy = 20;
     this.energy.reset();
     this.particles.clear();
+    this.resetInput();
     this.snapCamera();
     this.phase = "playing";
     this.time = 0;
     this.acc = 0;
+    this.digBudget = 0;
     this.hintTime = 6.5;
     this.newBest = false;
     this.digActive = false;
     this.digBlocked = false;
-    this.hasLastDig = false;
     this.depthMeters = 0;
+    this.pausedByHide = false;
+    this.invalidHint = 0;
+  }
+
+  private resetInput(): void {
+    this.pointers.clear();
+    this.pointerDown = false;
+    this.hasLastDig = false;
+    this.heldLeft = false;
+    this.heldForward = false;
+    this.heldRight = false;
+    this.hasReticle = false;
+    this.digBudget = 0;
   }
 
   pause(): void {
-    if (this.phase === "playing") this.phase = "paused";
+    if (this.phase === "playing") {
+      this.phase = "paused";
+      this.resetInput();
+    }
   }
 
   resume(): void {
     if (this.phase === "paused") {
       this.phase = "playing";
       this.acc = 0;
+      this.digBudget = 0;
       this.hasLastDig = false;
+      this.pausedByHide = false;
     }
   }
 
@@ -130,36 +201,185 @@ export class Game implements GameState {
     else if (this.phase === "paused") this.resume();
   }
 
+  /** Lifecycle: backgrounding pauses a run and must not accumulate catch-up. */
+  handleVisibility(visible: boolean): void {
+    if (!visible) {
+      if (this.phase === "playing") {
+        this.pausedByHide = true;
+        this.pause();
+      }
+      this.acc = 0;
+      return;
+    }
+    this.acc = 0;
+  }
+
+  setQuality(id: QualityId): void {
+    this.quality = id;
+    this.platform.setStorage(QUALITY_KEY, id);
+  }
+
+  togglePerf(): void {
+    this.showPerf = !this.showPerf;
+    this.platform.setStorage(PERF_HUD_KEY, this.showPerf ? "1" : "0");
+  }
+
+  toggleSfx(): void {
+    this.sfxOn = !this.sfxOn;
+    this.feedback.sfx = this.sfxOn;
+    this.feedback.haptics = this.sfxOn;
+    this.platform.setStorage(SFX_KEY, this.sfxOn ? "1" : "0");
+  }
+
+  /**
+   * Route a pointer in view coordinates. `pendingUi` is the id of a click-style
+   * button captured on down (not a hold-to-dig button).
+   */
+  handlePointer(
+    id: number,
+    kind: "down" | "move" | "up" | "cancel" | "lost",
+    viewX: number,
+    viewY: number,
+  ): { uiClick?: string } | void {
+    if (kind === "down") {
+      const hit = hitButton(this.interactiveButtons(), viewX, viewY);
+      const role = this.roleForButton(hit?.id);
+      this.pointers.down(id, viewX, viewY, role);
+      this.syncPointerLegacy();
+      if (role === "dig-left" || role === "dig-forward" || role === "dig-right") {
+        this.feedback.button();
+        this.hasLastDig = false;
+      }
+      if (role === "ui") return {};
+      return;
+    }
+
+    if (kind === "move") {
+      this.pointers.move(id, viewX, viewY);
+      this.syncPointerLegacy();
+      return;
+    }
+
+    const was = this.pointers.end(id);
+    this.syncPointerLegacy();
+    if (!was) return;
+    if (was.role === "ui" && (kind === "up")) {
+      const hit = hitButton(this.interactiveButtons(), viewX, viewY);
+      if (hit && this.roleForButton(hit.id) === "ui") {
+        return { uiClick: hit.id };
+      }
+    }
+  }
+
+  applyUiAction(id: string): void {
+    if (id === "play" || id === "again" || id === "restart") {
+      this.startRun();
+      return;
+    }
+    if (id === "pause") {
+      this.pause();
+      return;
+    }
+    if (id === "resume") {
+      this.resume();
+      return;
+    }
+    if (id === "quality-low") this.setQuality("low");
+    if (id === "quality-med") this.setQuality("med");
+    if (id === "quality-high") this.setQuality("high");
+    if (id === "perf-toggle") this.togglePerf();
+    if (id === "sfx-toggle") this.toggleSfx();
+  }
+
+  private roleForButton(id: string | undefined): PointerRole {
+    if (id === "dig-left") return "dig-left";
+    if (id === "dig-forward") return "dig-forward";
+    if (id === "dig-right") return "dig-right";
+    if (id) return "ui";
+    if (this.phase === "playing") return "swipe";
+    return "none";
+  }
+
+  private syncPointerLegacy(): void {
+    const swipe = this.pointers.firstOf("swipe");
+    this.pointerDown = !!swipe;
+    if (swipe) {
+      this.pointerViewX = swipe.viewX;
+      this.pointerViewY = swipe.viewY;
+    }
+    const lanes = this.pointers.heldDigLanes();
+    this.heldLeft = lanes.has(-1);
+    this.heldForward = lanes.has(0);
+    this.heldRight = lanes.has(1);
+  }
+
+  /** Recompute swipe world coordinates from the current camera (held finger stays put on screen). */
+  syncSwipeWorldFromCamera(): void {
+    const swipe = this.pointers.firstOf("swipe");
+    if (!swipe) {
+      if (!this.pointerDown) return;
+      this.pointerWorldX = this.pointerViewX + this.cameraX;
+      this.pointerWorldY = this.pointerViewY + this.cameraY;
+      return;
+    }
+    const w = viewToWorld(this.cameraX, this.cameraY, swipe.viewX, swipe.viewY);
+    this.pointerViewX = swipe.viewX;
+    this.pointerViewY = swipe.viewY;
+    this.pointerWorldX = w.x;
+    this.pointerWorldY = w.y;
+    this.pointerDown = true;
+  }
+
   tick(frameDt: number): void {
     const dt = Math.min(Math.max(frameDt, 0), MAX_FRAME_DT);
     this.time += dt;
+    if (this.invalidHint > 0) this.invalidHint = Math.max(0, this.invalidHint - dt);
+
     if (this.phase === "title") {
-      this.world.syncWindow(this.miner.y);
+      // The preview world is static; skip per-frame window walks.
       return;
     }
     if (this.phase === "paused") return;
 
     if (this.phase === "playing") {
+      const t0 = nowMs();
       this.acc += dt;
       let steps = 0;
-      while (this.acc >= FIXED_DT && steps < 10) {
+      const cache = contourCacheFor(this.world);
+      const rebuildsBefore = cache.rebuilds;
+      this.world.lastMapGenMs = 0;
+      while (this.acc >= FIXED_DT && steps < MAX_PHYSICS_STEPS) {
         this.fixedUpdate(FIXED_DT);
         this.acc -= FIXED_DT;
         steps++;
       }
+      if (this.acc > FIXED_DT * 2) this.acc = FIXED_DT * 2;
+      const phys = nowMs() - t0;
+      this.perf.addMapGen(this.world.lastMapGenMs);
+      this._lastPhysicsMs = phys;
+      this._lastRebuilds = cache.rebuilds - rebuildsBefore;
+
       if (this.hintTime > 0) this.hintTime -= dt;
       this.particles.update(dt);
       this.updateCamera(dt);
+      this.syncSwipeWorldFromCamera();
+      this.updateReticle();
     } else if (this.phase === "gameover") {
       this.particles.update(dt);
       this.updateCamera(dt);
     }
   }
 
+  /** Exposed for the frame loop / benches. */
+  _lastPhysicsMs = 0;
+  _lastRebuilds = 0;
+
   private fixedUpdate(dt: number): void {
     stepMiner(this.miner, this.world, dt);
     this.world.syncWindow(this.miner.y);
+    this.world.pumpPrefetch();
 
+    this.syncSwipeWorldFromCamera();
     this.applyDig(dt);
     this.collectOres();
 
@@ -172,50 +392,118 @@ export class Game implements GameState {
     }
   }
 
-  private applyDig(_dt: number): void {
+  private applyDig(dt: number): void {
     this.digActive = false;
     this.digBlocked = false;
-    if (!this.pointerDown || this.phase !== "playing") {
+    this.digBudget += DIG_CELLS_PER_SECOND * dt;
+    if (this.phase !== "playing") {
       this.hasLastDig = false;
       return;
     }
 
     const targets: { x: number; y: number }[] = [];
-    if (this.hasLastDig) {
-      const dx = this.pointerWorldX - this.lastDigX;
-      const dy = this.pointerWorldY - this.lastDigY;
-      const dist = Math.hypot(dx, dy);
-      const n = Math.max(1, Math.ceil(dist / 6));
-      for (let i = 1; i <= n; i++) {
-        targets.push({
-          x: this.lastDigX + (dx * i) / n,
-          y: this.lastDigY + (dy * i) / n,
-        });
+    const lanes = this.pointers.heldDigLanes();
+    for (const lane of lanes) {
+      targets.push(localDigTarget(this.miner, lane));
+    }
+
+    if (this.pointerDown) {
+      if (this.hasLastDig) {
+        const dx = this.pointerWorldX - this.lastDigX;
+        const dy = this.pointerWorldY - this.lastDigY;
+        const dist = Math.hypot(dx, dy);
+        const n = Math.max(1, Math.ceil(dist / 6));
+        for (let i = 1; i <= n; i++) {
+          targets.push({
+            x: this.lastDigX + (dx * i) / n,
+            y: this.lastDigY + (dy * i) / n,
+          });
+        }
+      } else {
+        targets.push({ x: this.pointerWorldX, y: this.pointerWorldY });
       }
-    } else {
-      targets.push({ x: this.pointerWorldX, y: this.pointerWorldY });
+    }
+
+    if (targets.length === 0) {
+      this.hasLastDig = false;
+      this.hasReticle = false;
+      return;
     }
 
     let anyOut = false;
     let anyEmpty = false;
     let anyErase = false;
+    let remaining = this.digBudget;
+    const preset = QUALITY_PRESETS[this.quality];
+
     for (const t of targets) {
-      const res = digAt(this.world, this.miner, this.energy, t.x, t.y);
+      if (remaining < 1) break;
+      const res = digAt(this.world, this.miner, this.energy, t.x, t.y, {
+        maxCells: Math.floor(remaining),
+      });
       if (res.rejectedOutOfSector) anyOut = true;
       if (res.rejectedNoEnergy) anyEmpty = true;
+      remaining -= res.erased.length;
       for (const c of res.erased) {
         anyErase = true;
         const paint = materialPaint(c.cell);
-        this.particles.spawnDust(c.x, c.y, paint.fill, 1);
+        this.particles.spawnDust(c.x, c.y, paint.fill, preset.dustPerCell);
       }
     }
+    this.digBudget = Math.max(0, remaining);
+    // Do not bank more than half a second of unused budget.
+    if (this.digBudget > DIG_CELLS_PER_SECOND * 0.5) {
+      this.digBudget = DIG_CELLS_PER_SECOND * 0.5;
+    }
+
     this.digActive = anyErase;
     this.digBlocked = (anyOut || anyEmpty) && !anyErase;
-    if (anyErase && this.hintTime > 0) this.hintTime = Math.min(this.hintTime, 0.8);
+    if (this.digBlocked) {
+      this.invalidHint = 0.45;
+      if (this.time - this.lastInvalidBeep > 0.3) {
+        this.feedback.invalid();
+        this.lastInvalidBeep = this.time;
+      }
+    }
+    if (anyErase) {
+      this.feedback.dig();
+      if (this.hintTime > 0) this.hintTime = Math.min(this.hintTime, 0.8);
+    }
 
-    this.lastDigX = this.pointerWorldX;
-    this.lastDigY = this.pointerWorldY;
-    this.hasLastDig = true;
+    if (this.pointerDown) {
+      this.lastDigX = this.pointerWorldX;
+      this.lastDigY = this.pointerWorldY;
+      this.hasLastDig = true;
+    } else {
+      this.hasLastDig = false;
+    }
+  }
+
+  private updateReticle(): void {
+    const lanes = this.pointers.heldDigLanes();
+    if (lanes.size > 0) {
+      // Average of held button targets so two buttons show a blended aim.
+      let x = 0;
+      let y = 0;
+      let n = 0;
+      for (const lane of lanes) {
+        const t = localDigTarget(this.miner, lane);
+        x += t.x;
+        y += t.y;
+        n++;
+      }
+      this.reticleX = x / n;
+      this.reticleY = y / n;
+      this.hasReticle = true;
+      return;
+    }
+    if (this.pointerDown) {
+      this.reticleX = this.pointerWorldX;
+      this.reticleY = this.pointerWorldY;
+      this.hasReticle = true;
+      return;
+    }
+    this.hasReticle = false;
   }
 
   private collectOres(): void {
@@ -224,6 +512,7 @@ export class Game implements GameState {
       this.miner.y,
       this.miner.radius + 2,
     );
+    const preset = QUALITY_PRESETS[this.quality];
     for (const cell of got) {
       this.energy.collectOre(cell);
       const paint = materialPaint(cell);
@@ -231,14 +520,15 @@ export class Game implements GameState {
         this.miner.x,
         this.miner.y,
         paint.glow ?? paint.fill,
-        8,
+        preset.sparkCount,
       );
+      this.feedback.ore();
     }
   }
 
   private finishRun(): void {
     this.phase = "gameover";
-    this.pointerDown = false;
+    this.resetInput();
     const rec: HighScore = {
       score: this.energy.score,
       depth: this.depthMeters,
@@ -258,34 +548,48 @@ export class Game implements GameState {
   }
 
   private snapCamera(): void {
-    this.cameraX = this.clampCamX(this.miner.x - VIEW_WIDTH * 0.5);
-    this.cameraY = this.miner.y - VIEW_HEIGHT * 0.38;
+    this.cameraX = this.clampCamX(this.miner.x - this.viewWidth * 0.5);
+    this.cameraY = this.miner.y - this.viewHeight * 0.38;
   }
 
   private updateCamera(dt: number): void {
-    const tx = this.clampCamX(this.miner.x - VIEW_WIDTH * 0.5);
-    const ty = this.miner.y - VIEW_HEIGHT * 0.38;
+    const tx = this.clampCamX(this.miner.x - this.viewWidth * 0.5);
+    const ty = this.miner.y - this.viewHeight * 0.38;
     const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
     this.cameraX += (tx - this.cameraX) * k;
     this.cameraY += (ty - this.cameraY) * k;
   }
 
   private clampCamX(x: number): number {
-    const max = Math.max(0, WORLD_WIDTH - VIEW_WIDTH);
+    const max = Math.max(0, WORLD_WIDTH - this.viewWidth);
     return Math.max(0, Math.min(max, x));
   }
 
+  /** @deprecated Prefer handlePointer; kept so older call sites still compile. */
   setPointerWorld(wx: number, wy: number, down: boolean): void {
     this.pointerWorldX = wx;
     this.pointerWorldY = wy;
     if (down && !this.pointerDown) this.hasLastDig = false;
     this.pointerDown = down;
     if (!down) this.hasLastDig = false;
+    if (down) {
+      this.pointerViewX = wx - this.cameraX;
+      this.pointerViewY = wy - this.cameraY;
+    }
   }
 
   setPointerView(vx: number, vy: number): void {
     this.pointerViewX = vx;
     this.pointerViewY = vy;
+  }
+
+  private loadPrefs(): void {
+    this.quality = parseQuality(this.platform.getStorage(QUALITY_KEY));
+    this.showPerf = this.platform.getStorage(PERF_HUD_KEY) === "1";
+    const sfx = this.platform.getStorage(SFX_KEY);
+    this.sfxOn = sfx !== "0";
+    this.feedback.sfx = this.sfxOn;
+    this.feedback.haptics = this.sfxOn;
   }
 
   private loadHighScore(): void {
@@ -303,4 +607,8 @@ export class Game implements GameState {
     if (!this.highScore) return;
     this.platform.setStorage(HIGH_SCORE_KEY, JSON.stringify(this.highScore));
   }
+}
+
+export function defaultDigButtons(viewHeight = VIEW_HEIGHT): UiButton[] {
+  return layoutDigButtons(viewHeight, { top: 0, right: 0, bottom: 0, left: 0 });
 }

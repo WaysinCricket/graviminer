@@ -4,11 +4,9 @@ A portrait casual physics mining game. You only dig. The miner is a rigid body �
 
 **Playable credit:** DavidHWaysin / WaysinCricket
 
-The expected GitHub Pages address after a push to [`WaysinCricket/graviminer`](https://github.com/WaysinCricket/graviminer) and Pages being enabled (source: GitHub Actions) is:
+Live site (current `main`): **https://WaysinCricket.github.io/graviminer/**
 
-**https://WaysinCricket.github.io/graviminer/**
-
-That URL is not live until the repository is pushed and Pages is turned on. This tree is ready to push to `main`; it does not enable Pages settings for you.
+v0.2 work lives on the `v0.2-mobile-qol` branch and is meant to land via a PR, leaving `main` as the rollback. See [REPORT-v0.2.md](REPORT-v0.2.md).
 
 ---
 
@@ -35,17 +33,24 @@ npm run preview
 
 ### Controls
 
-- **Touch / mouse:** swipe or hold inside the lamp beam (the lit sector) to erase dirt.
-- The miner cannot be steered, jumped, or rotated directly. Dig under it, beside it, or — if it has rolled inverted — above it.
+- **Swipe / mouse:** drag inside the lamp beam (the lit sector) to erase dirt. A reticle shows the dig point. If the camera moves while a finger is held still, the world point under that finger is updated so digging stays under the tip.
+- **Hold-to-dig buttons:** three large buttons at the bottom — **左挖 / 前挖 / 右挖** — dig left, forward, or right in the miner's local space (they rotate with the body). Hold; they are not a direct move / jump / rotate.
+- You still cannot steer, jump, or rotate the miner directly. Dig under it, beside it, or — if it has rolled inverted — above it.
 - Touching ore with the body scores points and restores energy. Digging does not collect ore.
-- Energy is spent by digging. When it hits zero you have a short grace window to roll onto ore; if you cannot, the run ends.
-- **Pause** button, or `Esc` / `P` on a keyboard. `Enter` starts or restarts from the title and game-over screens.
+- Energy is spent by digging. Dig rate is time-budgeted so 30 FPS and 60 FPS carve at the same speed. When energy hits zero you have a short grace window to roll onto ore; if you cannot, the run ends.
+- **Pause** (top-right, enlarged for thumbs) or `Esc` / `P`. Switching to the background auto-pauses a run and does not catch up that time on return; you resume from the pause screen. `Enter` starts or restarts from the title and game-over screens. `R` restarts from pause or game over.
 
-High score is stored in `localStorage` under `graviminer-highscore`.
+### Quality and extras
+
+- On the title and pause screens: **省电 / 均衡 / 高清**. UI stays sharp at every preset. `1` / `2` / `3` also set the preset.
+- Optional **PERF** HUD (also `F`): FPS, frame time, physics, render, map gen, chunk count, contour rebuilds.
+- Optional **SFX** (procedural, bundled, no paid samples) plus a short haptic pulse when the device supports it.
+
+High score, quality, perf-HUD, and SFX prefs are stored in `localStorage`.
 
 ## Architecture
 
-The game core does not import DOM APIs. A thin `PlatformAdapter` (`src/platform/types.ts`, web implementation in `src/platform/web.ts`) supplies time, frames, storage, input, and CSS size. A later WeChat mini-game port can implement the same interface with `wx.createCanvas`, `wx.onTouch*`, and `wx.getStorageSync`.
+The game core does not import DOM APIs. A thin `PlatformAdapter` (`src/platform/types.ts`, web implementation in `src/platform/web.ts`) supplies time, frames, storage, input, and CSS size. A later WeChat mini-game port can implement the same interface with `wx.createCanvas` / `wx.createOffscreenCanvas`, `wx.onTouch*`, `wx.getStorageSync`, and `wx.onShow` / `wx.onHide`. This repo does not yet ship a WeChat package.
 
 | Area | Role |
 | --- | --- |
@@ -70,8 +75,9 @@ Physics uses a fixed 120 Hz step, a speed cap, and several contact iterations so
 - Evicted chunks are regenerated from the seed, so holes you dug are lost if you return from very far away. The keep-window is several screens tall, so this is rare in a normal run.
 - Stair-stepping is softened by marching squares, but very shallow slopes can still feel slightly faceted at 4px.
 - Getting tightly wedged in a V-notch is damped and nudged; an extreme pinch can take a moment to settle.
-- There is no audio, and no WeChat build yet — only the adapter hook.
+- Optional procedural SFX may stay silent until the browser grants audio after a tap. There is still no WeChat mini-game package — only the expanded adapter hook.
 - The title-screen preview is a carved hollow, not a full attract-mode demo.
+- Phone-frame-rate numbers were not measured in this tree; see REPORT-v0.2.md.
 
 ## License
 

@@ -14,6 +14,7 @@ export interface Particle {
 
 export class ParticleSystem {
   items: Particle[] = [];
+  cap = PARTICLE_CAP;
 
   spawnDust(x: number, y: number, color: string, count = 3): void {
     for (let i = 0; i < count; i++) {
@@ -51,7 +52,8 @@ export class ParticleSystem {
 
   private push(p: Particle): void {
     p.max = p.life;
-    if (this.items.length >= PARTICLE_CAP) this.items.shift();
+    const cap = this.cap > 0 ? this.cap : PARTICLE_CAP;
+    while (this.items.length >= cap) this.items.shift();
     this.items.push(p);
   }
 
