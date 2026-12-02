@@ -1,7 +1,10 @@
 export const VIEW_WIDTH = 390;
+/** Fallback / default portrait height; the live layout may use a clamped aspect height. */
 export const VIEW_HEIGHT = 844;
+export const VIEW_HEIGHT_MIN = 640;
+export const VIEW_HEIGHT_MAX = 920;
 
-/** Terrain mask cell size in world units. Fine enough to avoid a blocky look. */
+/** Terrain mask cell size in world units. Visual resolution is independent of this. */
 export const CELL = 4;
 export const CHUNK_CELLS = 32;
 export const CHUNK_SIZE = CELL * CHUNK_CELLS;
@@ -16,6 +19,8 @@ export const SURFACE_Y = 280;
 
 export const FIXED_DT = 1 / 120;
 export const MAX_FRAME_DT = 0.08;
+/** Cap physics catch-up so a hitch cannot spiral. Fixed timestep is unchanged. */
+export const MAX_PHYSICS_STEPS = 6;
 export const CONTACT_ITERATIONS = 5;
 
 export const GRAVITY = 1450;
@@ -31,9 +36,11 @@ export const CONTACT_SLOP = 0.35;
 export const CORRECTION_PERCENT = 0.8;
 
 /** Dig sector is bound to the miner's facing (angle 0 = downward). */
-export const DIG_RANGE = 74;
+export const DIG_RANGE = 90;
 export const DIG_HALF_ANGLE = (42 * Math.PI) / 180;
-export const DIG_BRUSH = 10;
+export const DIG_BRUSH = 13;
+/** Cells carved per second while digging; independent of display FPS. */
+export const DIG_CELLS_PER_SECOND = 70;
 
 export const ENERGY_MAX = 100;
 export const ENERGY_GRACE = 2.4;
@@ -41,10 +48,20 @@ export const ENERGY_GRACE = 2.4;
 export const CAMERA_FOLLOW = 7;
 export const KEEP_CHUNKS_ABOVE = 3;
 export const KEEP_CHUNKS_BELOW = 6;
+/** Extra rows generated ahead of the miner, in small batches. */
+export const PREFETCH_CHUNKS_BELOW = 2;
+export const PREFETCH_CHUNKS_PER_PUMP = 2;
+export const EVICTED_SET_CAP = 192;
 
 export const HIGH_SCORE_KEY = "graviminer-highscore";
+export const QUALITY_KEY = "graviminer-quality";
+export const PERF_HUD_KEY = "graviminer-perf-hud";
+export const SFX_KEY = "graviminer-sfx";
 export const PARTICLE_CAP = 90;
 
 export const GAME_TITLE = "GRAVIMINER";
 export const CREDIT_LINE = "DavidHWaysin / WaysinCricket";
 export const STUDIO_CREDIT = "Polaris Productions";
+
+export const maxLoadedChunks = (): number =>
+  WORLD_CHUNKS_X * (KEEP_CHUNKS_ABOVE + KEEP_CHUNKS_BELOW + 1 + PREFETCH_CHUNKS_BELOW);

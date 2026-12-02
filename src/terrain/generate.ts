@@ -4,12 +4,35 @@ import { fbm, hash2 } from "./noise";
 
 const SURFACE_CELL = SURFACE_Y / CELL;
 
-export function surfaceCell(i: number, seed: number): number {
+let surfaceCacheSeed = NaN;
+const surfaceCache = new Float64Array(WORLD_CELLS_X);
+const surfaceHas = new Uint8Array(WORLD_CELLS_X);
+
+function computeSurfaceCell(i: number, seed: number): number {
   return (
     SURFACE_CELL +
     (fbm(i * 0.055, 2.2, seed, 4) - 0.5) * 24 +
     (fbm(i * 0.16, 0.7, seed + 1, 2) - 0.5) * 6
   );
+}
+
+/** Cached per column: every cell in a chunk column shares the same surface height. */
+export function surfaceCell(i: number, seed: number): number {
+  if (i < 0 || i >= WORLD_CELLS_X) return computeSurfaceCell(i, seed);
+  if (surfaceCacheSeed !== seed) {
+    surfaceHas.fill(0);
+    surfaceCacheSeed = seed;
+  }
+  if (surfaceHas[i]) return surfaceCache[i]!;
+  const v = computeSurfaceCell(i, seed);
+  surfaceCache[i] = v;
+  surfaceHas[i] = 1;
+  return v;
+}
+
+export function clearSurfaceCache(): void {
+  surfaceHas.fill(0);
+  surfaceCacheSeed = NaN;
 }
 
 export function surfaceWorldY(x: number, seed: number): number {

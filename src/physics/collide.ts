@@ -10,7 +10,8 @@ import {
 import { isSolid } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { MinerBody } from "./MinerBody";
-import { buildLocalContours } from "./marchingSquares";
+import { ContourCache } from "./contourCache";
+import type { Segment } from "./marchingSquares";
 
 export interface Contact {
   nx: number;
@@ -20,7 +21,22 @@ export interface Contact {
   py: number;
 }
 
-function circleSegment(
+const caches = new WeakMap<TerrainWorld, ContourCache>();
+
+export function contourCacheFor(world: TerrainWorld): ContourCache {
+  let cache = caches.get(world);
+  if (!cache) {
+    cache = new ContourCache();
+    caches.set(world, cache);
+  }
+  return cache;
+}
+
+const velA = { x: 0, y: 0 };
+const velB = { x: 0, y: 0 };
+const contactPool: Contact[] = [];
+
+function circleSegmentInto(
   cx: number,
   cy: number,
   r: number,
@@ -28,7 +44,8 @@ function circleSegment(
   ay: number,
   bx: number,
   by: number,
-): Contact | null {
+  out: Contact,
+): boolean {
   const abx = bx - ax;
   const aby = by - ay;
   const len2 = abx * abx + aby * aby;
@@ -39,10 +56,10 @@ function circleSegment(
   }
   const qx = ax + abx * t;
   const qy = ay + aby * t;
-  let dx = cx - qx;
-  let dy = cy - qy;
+  const dx = cx - qx;
+  const dy = cy - qy;
   const dist2 = dx * dx + dy * dy;
-  if (dist2 > r * r) return null;
+  if (dist2 > r * r) return false;
   let dist = Math.sqrt(dist2);
   let nx: number;
   let ny: number;
@@ -57,7 +74,12 @@ function circleSegment(
     nx = dx / dist;
     ny = dy / dist;
   }
-  return { nx, ny, pen: r - dist, px: qx, py: qy };
+  out.nx = nx;
+  out.ny = ny;
+  out.pen = r - dist;
+  out.px = qx;
+  out.py = qy;
+  return true;
 }
 
 function nearestEmptyCell(
@@ -104,7 +126,7 @@ function escapeIfBuried(body: MinerBody, world: TerrainWorld): void {
   body.vy += (dy / len) * 20;
 }
 
-function resolveContact(body: MinerBody, c: Contact, dt: number): void {
+function resolveContact(body: MinerBody, c: Contact): void {
   const { nx, ny } = c;
   const correction = Math.max(c.pen - CONTACT_SLOP, 0) * CORRECTION_PERCENT;
   body.x += nx * correction;
@@ -112,7 +134,7 @@ function resolveContact(body: MinerBody, c: Contact, dt: number): void {
 
   const px = c.px;
   const py = c.py;
-  const vel = body.velocityAt(px, py);
+  const vel = body.velocityAtInto(px, py, velA);
   const vn = vel.x * nx + vel.y * ny;
   if (vn < 0) {
     const rx = px - body.x;
@@ -122,7 +144,7 @@ function resolveContact(body: MinerBody, c: Contact, dt: number): void {
     const jn = (-(1 + MINER_RESTITUTION) * vn) / (inv || 1);
     body.applyImpulse(jn * nx, jn * ny, px, py);
 
-    const vel2 = body.velocityAt(px, py);
+    const vel2 = body.velocityAtInto(px, py, velB);
     let tx = vel2.x - (vel2.x * nx + vel2.y * ny) * nx;
     let ty = vel2.y - (vel2.x * nx + vel2.y * ny) * ny;
     const tlen = Math.hypot(tx, ty);
@@ -139,12 +161,34 @@ function resolveContact(body: MinerBody, c: Contact, dt: number): void {
       body.applyImpulse(jt * tx, jt * ty, px, py);
     }
   }
-  void dt;
+}
+
+function gatherContacts(
+  body: MinerBody,
+  segments: Segment[],
+  length: number,
+  into: Contact[],
+): number {
+  let n = 0;
+  const r = body.radius;
+  for (let i = 0; i < length; i++) {
+    const s = segments[i]!;
+    let c = into[n] ?? contactPool[n];
+    if (!c) {
+      c = { nx: 0, ny: 0, pen: 0, px: 0, py: 0 };
+      contactPool[n] = c;
+    }
+    if (circleSegmentInto(body.x, body.y, r, s.ax, s.ay, s.bx, s.by, c)) {
+      into[n] = c;
+      n++;
+    }
+  }
+  return n;
 }
 
 /**
  * Collide the miner circle against a local marching-squares contour of the mask.
- * Several iterations plus a buried-center escape keep tight spaces and inversions stable.
+ * The contour is cached and versioned so iterations (and still frames) reuse it.
  */
 export function collideMiner(
   body: MinerBody,
@@ -155,37 +199,29 @@ export function collideMiner(
 
   escapeIfBuried(body, world);
 
-  let last: Contact[] = [];
+  const cache = contourCacheFor(world);
+  const contacts: Contact[] = [];
+  let lastCount = 0;
   body.grounded = false;
 
   for (let iter = 0; iter < CONTACT_ITERATIONS; iter++) {
     const pad = body.radius + CELL * 2;
-    const segments = buildLocalContours(
-      world,
-      body.x - pad,
-      body.y - pad,
-      body.x + pad,
-      body.y + pad,
-    );
-    const contacts: Contact[] = [];
-    for (const s of segments) {
-      const c = circleSegment(body.x, body.y, body.radius, s.ax, s.ay, s.bx, s.by);
-      if (c) contacts.push(c);
-    }
-    last = contacts;
-    if (contacts.length === 0) break;
+    const packed = cache.get(world, body.x - pad, body.y - pad, body.x + pad, body.y + pad);
+    const count = gatherContacts(body, packed.segments, packed.length, contacts);
+    lastCount = count;
+    if (count === 0) break;
 
     let gnx = 0;
     let gny = 0;
-    for (const c of contacts) {
-      resolveContact(body, c, dt);
+    for (let i = 0; i < count; i++) {
+      const c = contacts[i]!;
+      resolveContact(body, c);
       if (c.ny < -0.2) body.grounded = true;
       gnx += c.nx;
       gny += c.ny;
     }
 
-    // Opposite contacts (wedged in a crack): damp and ease out along the net normal.
-    if (contacts.length >= 3) {
+    if (count >= 3) {
       const speed = Math.hypot(body.vx, body.vy);
       if (speed < 40) {
         body.vx *= 0.7;
@@ -214,7 +250,6 @@ export function collideMiner(
     }
   }
 
-  // Side walls are already bedrock, but clamp anyway if a numerical blip escapes.
   if (body.x < body.radius) {
     body.x = body.radius;
     if (body.vx < 0) body.vx = 0;
@@ -224,7 +259,8 @@ export function collideMiner(
     if (body.vx > 0) body.vx = 0;
   }
 
-  return last;
+  void dt;
+  return contacts.slice(0, lastCount);
 }
 
 export function stepMiner(

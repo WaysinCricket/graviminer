@@ -82,22 +82,15 @@ export class MinerBody {
   }
 
   velocityAt(px: number, py: number): { x: number; y: number } {
+    return this.velocityAtInto(px, py, { x: 0, y: 0 });
+  }
+
+  velocityAtInto(px: number, py: number, out: { x: number; y: number }): { x: number; y: number } {
     const rx = px - this.x;
     const ry = py - this.y;
-    // ω × r in this convention: (-ω * ry? wait)
-    // v = v_cm + ω × r. With τ = ry Fx - rx Fy, positive ω is CCW in y-down
-    // which is from +x toward +y. Then ω × r = (-ω * ry, ω * rx)? 
-    // Standard y-up: ωẑ × (rx, ry) = (-ω ry, ω rx).
-    // y-down with our opposite torque sign... For rolling consistency we used
-    // Δω = invI * (ry jx - rx jy). The matching velocity is:
-    // v = v_cm + ( -ω * ry, ω * rx ) if we used standard... let me check rolling.
-    // Contact at bottom r=(0,R). Clockwise ω < 0. We want contact vel from spin
-    // to point left for rolling right? Rolling right, clockwise, bottom vel relative = left = -x.
-    // If ω < 0, and v_spin = (-ω * ry, ω * rx) = (-ω * R, 0). ω negative ⇒ -ω*R > 0, that's +x. WRONG.
-    // So we need v_spin = (ω * ry, -ω * rx). ω < 0, ry=R: (ω R, 0) < 0, that's -x. YES.
-    return {
-      x: this.vx + this.omega * ry,
-      y: this.vy - this.omega * rx,
-    };
+    // v_spin = (ω * ry, -ω * rx) matches Δω = invI * (ry jx - rx jy).
+    out.x = this.vx + this.omega * ry;
+    out.y = this.vy - this.omega * rx;
+    return out;
   }
 }

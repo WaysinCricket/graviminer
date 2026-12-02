@@ -53,23 +53,42 @@ function interp(
   }
 }
 
+function writeInterp(
+  edge: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  out: Segment,
+  which: "a" | "b",
+): void {
+  const p = interp(edge, x0, y0, x1, y1);
+  if (which === "a") {
+    out.ax = p.x;
+    out.ay = p.y;
+  } else {
+    out.bx = p.x;
+    out.by = p.y;
+  }
+}
+
 /**
  * Build a local iso-contour of the terrain mask around a rectangle.
- * Samples sit at cell centers; the 0.5 contour follows cell borders and diagonals.
- * Never creates a rigid body per cell — just a short segment list for the solver.
+ * Writes into `out` starting at 0 and returns the new length (no per-cell bodies).
  */
-export function buildLocalContours(
+export function buildLocalContoursInto(
   world: TerrainWorld,
   minX: number,
   minY: number,
   maxX: number,
   maxY: number,
-): Segment[] {
+  out: Segment[],
+): number {
   const i0 = Math.floor(minX / CELL) - 1;
   const j0 = Math.floor(minY / CELL) - 1;
   const i1 = Math.floor(maxX / CELL) + 1;
   const j1 = Math.floor(maxY / CELL) + 1;
-  const segments: Segment[] = [];
+  let n = 0;
 
   for (let j = j0; j < j1; j++) {
     for (let i = i0; i < i1; i++) {
@@ -85,11 +104,43 @@ export function buildLocalContours(
       const y1 = y0 + CELL;
       const edges = EDGE[idx]!;
       for (const [ea, eb] of edges) {
-        const a = interp(ea, x0, y0, x1, y1);
-        const b = interp(eb, x0, y0, x1, y1);
-        segments.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y });
+        let seg = out[n];
+        if (!seg) {
+          seg = { ax: 0, ay: 0, bx: 0, by: 0 };
+          out[n] = seg;
+        }
+        writeInterp(ea, x0, y0, x1, y1, seg, "a");
+        writeInterp(eb, x0, y0, x1, y1, seg, "b");
+        n++;
       }
     }
   }
-  return segments;
+  return n;
+}
+
+export function buildLocalContours(
+  world: TerrainWorld,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): Segment[] {
+  const out: Segment[] = [];
+  const n = buildLocalContoursInto(world, minX, minY, maxX, maxY, out);
+  out.length = n;
+  return out;
+}
+
+export function contourCellBounds(minX: number, minY: number, maxX: number, maxY: number): {
+  i0: number;
+  j0: number;
+  i1: number;
+  j1: number;
+} {
+  return {
+    i0: Math.floor(minX / CELL) - 1,
+    j0: Math.floor(minY / CELL) - 1,
+    i1: Math.floor(maxX / CELL) + 1,
+    j1: Math.floor(maxY / CELL) + 1,
+  };
 }

@@ -96,15 +96,15 @@ export interface MaterialPaint {
 export function materialPaint(cell: number): MaterialPaint {
   switch (cell) {
     case Cell.Soil:
-      return { fill: "#7a4a28", speckle: "#5c3418", edge: "#3d2110" };
+      return { fill: "#8a5a2b", speckle: "#c4a06a", edge: "#3d210e" };
     case Cell.Clay:
-      return { fill: "#8a4638", speckle: "#6a2e26", edge: "#3a1814" };
+      return { fill: "#b04a3a", speckle: "#d9886a", edge: "#5a1c16" };
     case Cell.Rock:
-      return { fill: "#5c585f", speckle: "#3f3c44", edge: "#1e1c22" };
+      return { fill: "#6a6e78", speckle: "#b0b4bc", edge: "#2a2c34" };
     case Cell.HardRock:
-      return { fill: "#3a3d4a", speckle: "#262834", edge: "#101018" };
+      return { fill: "#2e3a52", speckle: "#6a88a8", edge: "#10182a" };
     case Cell.Bedrock:
-      return { fill: "#1a1618", speckle: "#0d0b0c", edge: "#050405" };
+      return { fill: "#16141c", speckle: "#3a3844", edge: "#05040a" };
     case Cell.OreCopper:
       return { fill: "#c56a2d", speckle: "#f0a24a", edge: "#7a3a12", glow: "#ffb060" };
     case Cell.OreSilver:
