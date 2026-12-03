@@ -12,6 +12,7 @@ import {
 } from "../game/constants";
 import { todaysBest } from "../game/daily";
 import type { GameState } from "../game/GameState";
+import { formatRunStats } from "../game/RunStats";
 import { themeHudLabel, themeStateAt } from "../terrain/biomes";
 import { wrapChunkX } from "../game/wrap";
 import { QUALITY_PRESETS, type QualityId } from "../game/quality";
@@ -605,7 +606,9 @@ function drawPerfHud(ctx: CanvasRenderingContext2D, state: GameState, screen: Sc
   const x = screen.content.x;
   const y = (screen.hud?.box.y ?? screen.content.y) + 68;
   ctx.save();
-  fillRound(ctx, x, y, 250, 118, Radius.md, Color.hint);
+  const statsLine = state.runStats ? formatRunStats(state.runStats) : "";
+  const extra = statsLine ? 1 : 0;
+  fillRound(ctx, x, y, 250, 118 + extra * 18, Radius.md, Color.hint);
   ctx.fillStyle = "#B8F0C0";
   ctx.font = fontMono(11, 600);
   ctx.textAlign = "left";
@@ -618,6 +621,7 @@ function drawPerfHud(ctx: CanvasRenderingContext2D, state: GameState, screen: Sc
     `world dpr ${state.pixelRatio.toFixed(2)}   ui dpr ${state.uiPixelRatio.toFixed(2)}`,
     `quality ${QUALITY_PRESETS[state.quality].label}`,
   ];
+  if (statsLine) lines.push(`run ${statsLine}`);
   lines.forEach((line, i) => ctx.fillText(line, x + 10, y + 8 + i * 18));
   ctx.restore();
 }

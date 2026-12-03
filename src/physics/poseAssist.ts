@@ -4,6 +4,7 @@ import {
   POSE_ASSIST_INTERRUPT_SPEED,
   POSE_ASSIST_INVERT_ANGLE,
   POSE_ASSIST_MAX_OMEGA,
+  POSE_ASSIST_MAX_TIME,
   POSE_ASSIST_STILL_OMEGA,
   POSE_ASSIST_STILL_SPEED,
   POSE_ASSIST_STILL_TIME,
@@ -24,22 +25,41 @@ export function uprightError(angle: number, prefer: 1 | -1 = 1): number {
 }
 
 /**
- * Mild passive uprighting for the player miner only. Applies a limited
- * torque when the body is grounded, severely inverted, and has been still
- * for a short beat. Never writes angle or position. Callers must not run
- * this on explosive charges or loose rocks, and it no-ops on ice.
+ * Mild passive uprighting for the player miner only. After a severe
+ * inversion and a short stillness, one recovery attempt of at most
+ * POSE_ASSIST_MAX_TIME seconds may run. There is no retry until the
+ * miner is upright again. Never writes angle or position. Callers must
+ * not run this on explosive charges or loose rocks, and it no-ops on ice.
  */
 export class PoseAssist {
   stillTime = 0;
   airborneTime = 0;
   engaged = false;
   prefer: 1 | -1 = 1;
+  /** Elapsed time of the current attempt. */
+  attemptTime = 0;
+  /** This inversion episode has already used its one attempt (or is using it). */
+  attempted = false;
+  /** The one attempt timed out without reaching an upright pose. */
+  failed = false;
 
   reset(): void {
     this.stillTime = 0;
     this.airborneTime = 0;
     this.engaged = false;
     this.prefer = 1;
+    this.attemptTime = 0;
+    this.attempted = false;
+    this.failed = false;
+  }
+
+  /**
+   * True while a recovery is in progress or is about to start, so
+   * SoftlockDetector can wait for the attempt to finish before confirming
+   * a trap.
+   */
+  get recovering(): boolean {
+    return this.engaged || (this.stillTime > 0 && !this.failed && !this.attempted);
   }
 
   apply(body: MinerBody, dt: number): void {
@@ -47,6 +67,7 @@ export class PoseAssist {
       this.stillTime = 0;
       this.airborneTime = 0;
       this.engaged = false;
+      this.attemptTime = 0;
       return;
     }
 
@@ -67,19 +88,43 @@ export class PoseAssist {
     const still =
       speed <= POSE_ASSIST_STILL_SPEED && Math.abs(body.omega) <= POSE_ASSIST_STILL_OMEGA;
 
+    // A successful righting (or a later natural upright pose) clears the
+    // one-shot so a future inversion can get its own attempt.
+    if (absErr <= POSE_ASSIST_DONE_ANGLE) {
+      this.engaged = false;
+      this.stillTime = 0;
+      this.attemptTime = 0;
+      this.attempted = false;
+      this.failed = false;
+      return;
+    }
+
     if (this.engaged) {
-      if (
-        !supported ||
-        body.icy ||
-        speed > POSE_ASSIST_INTERRUPT_SPEED ||
-        absErr <= POSE_ASSIST_DONE_ANGLE
-      ) {
+      this.attemptTime += dt;
+      const timedOut = this.attemptTime >= POSE_ASSIST_MAX_TIME;
+      const interrupted =
+        !supported || body.icy || speed > POSE_ASSIST_INTERRUPT_SPEED;
+      if (timedOut) {
+        this.engaged = false;
+        this.attempted = true;
+        this.failed = true;
+        this.stillTime = 0;
+        this.attemptTime = POSE_ASSIST_MAX_TIME;
+        return;
+      }
+      if (interrupted) {
+        // A real knock or fall ends the attempt early but does not spend it.
         this.engaged = false;
         this.stillTime = 0;
+        this.attemptTime = 0;
+        this.attempted = false;
       }
-    } else if (supported && inverted && still) {
+    } else if (!this.attempted && !this.failed && supported && inverted && still) {
       this.stillTime += dt;
-      if (this.stillTime >= POSE_ASSIST_STILL_TIME) this.engaged = true;
+      if (this.stillTime >= POSE_ASSIST_STILL_TIME) {
+        this.engaged = true;
+        this.attemptTime = 0;
+      }
     } else {
       this.stillTime = 0;
     }

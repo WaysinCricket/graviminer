@@ -6,6 +6,8 @@ import {
   ENERGY_MAX,
   FIXED_DT,
   MINER_RADIUS,
+  POSE_ASSIST_MAX_TIME,
+  POSE_ASSIST_STILL_TIME,
   SOFTLOCK_CHECK_INTERVAL,
   SOFTLOCK_PROMPT_TIME,
   SOFTLOCK_STILL_SPEED,
@@ -101,7 +103,11 @@ function install(game: Game, world: TerrainWorld, body: MinerBody, energy = ENER
 
 /** Let the game physics come to rest, then restart the softlock timers. */
 function restThenArm(game: Game): void {
-  tickSeconds(game, 1.2);
+  // v0.9: a one-shot pose recovery (0.35s still + up to 2s attempt) pauses
+  // the trap countdown, so wait for that window to finish first. The
+  // PoseAssist episode is intentionally left spent so it cannot start again
+  // and re-pause the trap.
+  tickSeconds(game, POSE_ASSIST_STILL_TIME + POSE_ASSIST_MAX_TIME + 0.3);
   if (game.phase !== "playing") return;
   game.miner.vx = 0;
   game.miner.vy = 0;

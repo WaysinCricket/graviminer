@@ -69,10 +69,10 @@ export const SOFTLOCK_PROMPT_TIME = 8;
 export const SOFTLOCK_STILL_SPEED = 18;
 /** Angular speed at or below this is treated as no effective spin (rad / s). */
 export const SOFTLOCK_STILL_OMEGA = 0.45;
-/** Displacement from the last progress anchor that counts as progress. */
-export const SOFTLOCK_PROGRESS_DISTANCE = 10;
-/** Absolute angle change from the last progress anchor that counts as progress. */
-export const SOFTLOCK_PROGRESS_ANGLE = 0.3;
+/** Net displacement from the last progress home that can count as escape progress. */
+export const SOFTLOCK_PROGRESS_DISTANCE = 24;
+/** Must remain at least SOFTLOCK_PROGRESS_DISTANCE from home this long; brief excursions do not count. */
+export const SOFTLOCK_PROGRESS_HOLD = 0.25;
 
 /** Half-width of the flat, obstacle-free spawn platform (world units). */
 export const SPAWN_HALF_WIDTH = 96;
@@ -100,6 +100,8 @@ export const POSE_ASSIST_AIRBORNE_GRACE = 0.12;
 
 /** Cap on assist-driven spin so the nudge stays gentle. */
 export const POSE_ASSIST_MAX_OMEGA = 2.4;
+/** One recovery attempt lasts at most this long; no retries until the miner is upright again. */
+export const POSE_ASSIST_MAX_TIME = 2;
 
 export const CAMERA_FOLLOW = 7;
 export const KEEP_CHUNKS_ABOVE = 3;

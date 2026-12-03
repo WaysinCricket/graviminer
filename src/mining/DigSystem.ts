@@ -44,6 +44,11 @@ export function laneRadius(lane: DigLane): number {
   return lane === 0 ? DIG_CENTER_RADIUS : DIG_TUNNEL_RADIUS;
 }
 
+/** Miner-local forward half-plane, inclusive of the facing equator (dot >= 0). */
+export function inForwardHalfPlane(px: number, py: number, body: MinerBody): boolean {
+  return (px - body.x) * body.facingX + (py - body.y) * body.facingY >= 0;
+}
+
 export function laneCostScale(lane: DigLane): number {
   return lane === 0 ? DIG_CENTER_COST_SCALE : 1;
 }
@@ -63,8 +68,9 @@ export interface LaneChannel {
 
 /**
  * Shared lane geometry used by carving, the HUD indicator, and SoftlockDetector.
- * The center lane is a near-to-far stadium of radius DIG_CENTER_RADIUS.
- * Side lanes keep the narrower offset tunnel and facing cone.
+ * The center lane is a near-to-far stadium of radius DIG_CENTER_RADIUS,
+ * clipped to the miner's forward half-plane (dot >= 0). Side lanes keep the
+ * narrower offset tunnel and facing cone, which already sit in that half-plane.
  */
 export function laneChannel(
   body: MinerBody,
@@ -79,9 +85,8 @@ export function laneChannel(
   const offset = lane === 0 ? 0 : MINER_RADIUS * 0.4;
   const ox = body.x + px * lane * offset;
   const oy = body.y + py * lane * offset;
-  // Center channel is a capsule; do not also clip it with a narrow cone, so
-  // residual supports beside (and slightly behind) the body stay reachable.
-  const halfAngle = lane === 0 ? Math.PI : DIG_HALF_ANGLE * 1.05;
+  // Center channel stays wide, but never covers the rear half-plane.
+  const halfAngle = lane === 0 ? Math.PI / 2 : DIG_HALF_ANGLE * 1.05;
   return { fx, fy, px, py, ox, oy, ang, radius: r, range, halfAngle };
 }
 
@@ -126,6 +131,8 @@ export function pointInLaneChannel(
     const dot = (mdx * ch.fx + mdy * ch.fy) / mdist;
     if (dot < Math.cos(ch.halfAngle)) return false;
   }
+  // Same miner-local clip for every consumer: hit tests, query, and the reticle.
+  if (!inForwardHalfPlane(wx, wy, body)) return false;
   return true;
 }
 
