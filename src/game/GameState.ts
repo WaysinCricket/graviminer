@@ -64,6 +64,7 @@ export interface GameState {
   resonance: ResonanceSystem;
   charges: ExplosiveCharge[];
   rocks: LooseRock[];
+  shards: LooseRock[];
   replay: ReplayRecorder;
   dailyRun: boolean;
   dailyDate: string;

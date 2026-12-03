@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CELL, WALL_CELLS, WORLD_CELLS_X, WORLD_CHUNKS_X, CHUNK_SIZE } from "../src/game/constants";
+import { CELL, WORLD_CELLS_X, WORLD_CHUNKS_X, CHUNK_SIZE } from "../src/game/constants";
 import { generateCell, surfaceCell } from "../src/terrain/generate";
 import { Cell, isOre, isSolid, isDiggable } from "../src/terrain/materials";
 import { TerrainWorld, fillRect } from "../src/terrain/TerrainWorld";
@@ -31,12 +31,13 @@ describe("terrain generation", () => {
     expect(differ).toBeGreaterThan(20);
   });
 
-  it("keeps undiggable bedrock walls at the sides", () => {
-    for (const j of [0, 50, 500, 8000]) {
-      expect(generateCell(0, j, SEED)).toBe(Cell.Bedrock);
-      expect(generateCell(WALL_CELLS - 1, j, SEED)).toBe(Cell.Bedrock);
-      expect(generateCell(WORLD_CELLS_X - 1, j, SEED)).toBe(Cell.Bedrock);
-      expect(isDiggable(Cell.Bedrock)).toBe(false);
+  it("wraps side columns instead of planting bedrock walls", () => {
+    expect(isDiggable(Cell.Bedrock)).toBe(false);
+    for (const j of [80, 200, 800, 4000]) {
+      expect(generateCell(-1, j, SEED)).toBe(generateCell(WORLD_CELLS_X - 1, j, SEED));
+      expect(generateCell(WORLD_CELLS_X, j, SEED)).toBe(generateCell(0, j, SEED));
+      expect(generateCell(0, j, SEED)).not.toBe(Cell.Bedrock);
+      expect(generateCell(WORLD_CELLS_X - 1, j, SEED)).not.toBe(Cell.Bedrock);
     }
   });
 
@@ -91,6 +92,10 @@ describe("terrain generation", () => {
       Cell.LooseRock,
       Cell.LooseHardRock,
       Cell.OreExplosive,
+      Cell.Brittle,
+      Cell.Bounce,
+      Cell.Sand,
+      Cell.HotRock,
     ]).toContain(deep);
   });
 });
@@ -100,8 +105,8 @@ describe("TerrainWorld chunks", () => {
     const world = new TerrainWorld(SEED);
     world.syncWindow(400);
     expect(world.getCell(40, 90)).toBe(generateCell(40, 90, SEED));
-    expect(world.getCell(-1, 10)).toBe(Cell.Bedrock);
-    expect(world.getCell(WORLD_CELLS_X + 2, 10)).toBe(Cell.Bedrock);
+    expect(world.getCell(-1, 10)).toBe(world.getCell(WORLD_CELLS_X - 1, 10));
+    expect(world.getCell(WORLD_CELLS_X + 2, 10)).toBe(world.getCell(2, 10));
   });
 
   it("recycles far-away chunks so loaded count stays bounded", () => {
@@ -133,13 +138,14 @@ describe("TerrainWorld chunks", () => {
     const world = new TerrainWorld(SEED);
     fillRect(world, 10, 10, 20, 20, Cell.Soil);
     world.setCell(15, 15, Cell.OreGold);
-    world.setCell(WALL_CELLS - 1, 15, Cell.Bedrock);
+    world.setCell(0, 15, Cell.Bedrock);
     const got = world.collectOresAt(15.5 * CELL, 15.5 * CELL, 8);
     expect(got.map((g) => g.cell)).toEqual([Cell.OreGold]);
     expect(got[0]!.x).toBeCloseTo(15.5 * CELL, 5);
     expect(got[0]!.y).toBeCloseTo(15.5 * CELL, 5);
     expect(world.getCell(15, 15)).toBe(Cell.Empty);
-    expect(world.getCell(WALL_CELLS - 1, 15)).toBe(Cell.Bedrock);
+    expect(world.getCell(0, 15)).toBe(Cell.Bedrock);
+    expect(world.getCell(WORLD_CELLS_X, 15)).toBe(Cell.Bedrock);
   });
 });
 

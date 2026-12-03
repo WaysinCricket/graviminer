@@ -8,12 +8,12 @@ import {
   CHUNK_CELLS,
   EXPLOSIVE_FUSE,
   VIEW_WIDTH,
-  WORLD_CHUNKS_X,
   WORLD_WIDTH,
 } from "../game/constants";
 import { todaysBest } from "../game/daily";
 import type { GameState } from "../game/GameState";
-import { biomeLabel } from "../terrain/biomes";
+import { themeHudLabel, themeStateAt } from "../terrain/biomes";
+import { wrapChunkX } from "../game/wrap";
 import { QUALITY_PRESETS, type QualityId } from "../game/quality";
 import type { HighScore } from "../platform/types";
 import { isOreExposedAt } from "../terrain/blocking";
@@ -167,6 +167,19 @@ function applyViewTransform(
   ctx.clip();
 }
 
+function forVisibleWorldX(
+  x: number,
+  cameraX: number,
+  viewW: number,
+  pad: number,
+  fn: (drawX: number) => void,
+): void {
+  for (const k of [-1, 0, 1] as const) {
+    const dx = x + k * WORLD_WIDTH;
+    if (dx + pad >= cameraX && dx - pad <= cameraX + viewW) fn(dx);
+  }
+}
+
 /** World pass: terrain, miner, particles. Uses peekChunk only — never generates. */
 export function renderWorld(
   ctx: CanvasRenderingContext2D,
@@ -193,25 +206,27 @@ export function renderWorld(
   ctx.translate(-state.cameraX, -state.cameraY);
 
   ctx.fillStyle = Color.cave;
-  ctx.fillRect(0, SURFACE_Y - 40, WORLD_WIDTH, 20000);
+  const caveLeft = Math.floor(state.cameraX / WORLD_WIDTH) * WORLD_WIDTH - WORLD_WIDTH;
+  for (let ox = caveLeft; ox < state.cameraX + VIEW_WIDTH + WORLD_WIDTH; ox += WORLD_WIDTH) {
+    ctx.fillRect(ox, SURFACE_Y - 40, WORLD_WIDTH, 20000);
+  }
 
-  const minCx = Math.max(0, Math.floor(state.cameraX / CHUNK_SIZE) - 1);
-  const maxCx = Math.min(
-    Math.floor((state.cameraX + VIEW_WIDTH) / CHUNK_SIZE) + 1,
-    WORLD_CHUNKS_X - 1,
-  );
+  const minCx = Math.floor(state.cameraX / CHUNK_SIZE) - 1;
+  const maxCx = Math.floor((state.cameraX + VIEW_WIDTH) / CHUNK_SIZE) + 1;
   const minCy = Math.floor(state.cameraY / CHUNK_SIZE) - 1;
   const maxCy = Math.floor((state.cameraY + viewH) / CHUNK_SIZE) + 1;
 
   const pulse = 0.5 + 0.5 * Math.sin(state.time * 3.4);
   for (let cy = minCy; cy <= maxCy; cy++) {
     for (let cx = minCx; cx <= maxCx; cx++) {
-      const chunk = state.world.peekChunk(cx, cy) ?? state.world.chunks.get(packChunkKey(cx, cy));
+      const stored = wrapChunkX(cx);
+      const chunk = state.world.peekChunk(stored, cy) ?? state.world.chunks.get(packChunkKey(stored, cy));
       if (!chunk) continue;
+      const originX = cx * CHUNK_SIZE;
       const canvas = getChunkCanvas(state.world, chunk);
       if (canvas) {
         ctx.imageSmoothingEnabled = preset.id === "high";
-        ctx.drawImage(canvas, cx * CHUNK_SIZE, cy * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE);
+        ctx.drawImage(canvas, originX, cy * CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE);
       }
       for (const pack of chunk.ores) {
         const lx = pack & 0xff;
@@ -220,7 +235,7 @@ export function renderWorld(
         const gi = chunk.cx * CHUNK_CELLS + lx;
         const gj = chunk.cy * CHUNK_CELLS + ly;
         if (!isOreExposedAt(state.world, gi, gj, true)) continue;
-        const x = (gi + 0.5) * CELL;
+        const x = originX + (lx + 0.5) * CELL;
         const y = (gj + 0.5) * CELL;
         const paint = materialPaint(cell);
         if (preset.orePulse && paint.glow) {
@@ -250,53 +265,92 @@ export function renderWorld(
     }
   }
 
+  const viewW = VIEW_WIDTH;
   if (state.phase === "playing" || state.phase === "paused" || state.phase === "settings") {
     if (state.phase === "playing" || state.phase === "paused") {
-      drawDigSector(ctx, state.miner, {
-        active: state.digActive,
-        blocked: state.digBlocked,
-        heldLeft: state.heldLeft,
-        heldForward: state.heldForward,
-        heldRight: state.heldRight,
+      forVisibleWorldX(0, state.cameraX, viewW, WORLD_WIDTH, (ox) => {
+        ctx.save();
+        ctx.translate(ox, 0);
+        drawDigSector(ctx, state.miner, {
+          active: state.digActive,
+          blocked: state.digBlocked,
+          heldLeft: state.heldLeft,
+          heldForward: state.heldForward,
+          heldRight: state.heldRight,
+        });
+        if (state.phase === "playing" && state.hasReticle) {
+          drawReticle(ctx, state.reticleX, state.reticleY, state.digBlocked);
+        }
+        ctx.restore();
       });
-      if (state.phase === "playing" && state.hasReticle) {
-        drawReticle(ctx, state.reticleX, state.reticleY, state.digBlocked);
-      }
     }
   }
 
-  state.particles.draw(ctx);
+  forVisibleWorldX(0, state.cameraX, viewW, WORLD_WIDTH, (ox) => {
+    ctx.save();
+    ctx.translate(ox, 0);
+    state.particles.draw(ctx);
+    ctx.restore();
+  });
   const showMiner =
     state.phase !== "settings" || state.settingsFrom !== "title";
   if (showMiner) {
     const lampOn = state.phase === "title" || (state.phase === "playing" && !state.energy.isDepleted());
-    if (state.phase === "playing" && state.resonance.layer > 0) {
-      drawResonanceGlow(ctx, state.miner.x, state.miner.y, state.resonance.layer);
-    }
-    drawMiner(ctx, state.miner, lampOn);
-    if (state.phase === "playing" && state.resonance.layer > 0) {
-      drawResonanceBadge(ctx, state.miner.x, state.miner.y - state.miner.radius - 10, state.resonance.layer);
-    }
+    forVisibleWorldX(state.miner.x, state.cameraX, viewW, 80, (dx) => {
+      const shift = dx - state.miner.x;
+      ctx.save();
+      ctx.translate(shift, 0);
+      if (state.phase === "playing" && state.resonance.layer > 0) {
+        drawResonanceGlow(ctx, state.miner.x, state.miner.y, state.resonance.layer);
+      }
+      drawMiner(ctx, state.miner, lampOn);
+      if (state.phase === "playing" && state.resonance.layer > 0) {
+        drawResonanceBadge(ctx, state.miner.x, state.miner.y - state.miner.radius - 10, state.resonance.layer);
+      }
+      ctx.restore();
+    });
   }
   if (state.phase === "playing" || state.phase === "paused" || state.phase === "gameover") {
-    for (const rock of state.rocks) drawLooseRock(ctx, rock);
+    for (const rock of state.rocks) {
+      forVisibleWorldX(rock.body.x, state.cameraX, viewW, 40, (dx) => {
+        ctx.save();
+        ctx.translate(dx - rock.body.x, 0);
+        drawLooseRock(ctx, rock);
+        ctx.restore();
+      });
+    }
+    for (const shard of state.shards ?? []) {
+      forVisibleWorldX(shard.body.x, state.cameraX, viewW, 24, (dx) => {
+        ctx.save();
+        ctx.translate(dx - shard.body.x, 0);
+        drawLooseRock(ctx, shard);
+        ctx.restore();
+      });
+    }
     for (const charge of state.charges) {
-      if (charge.alive) drawCharge(ctx, charge);
+      if (!charge.alive) continue;
+      forVisibleWorldX(charge.body.x, state.cameraX, viewW, 40, (dx) => {
+        ctx.save();
+        ctx.translate(dx - charge.body.x, 0);
+        drawCharge(ctx, charge);
+        ctx.restore();
+      });
     }
   }
   if (state.phase === "gameover" && state.replay.playing) {
     const pose = state.replay.poseAt();
     if (pose) {
-      ctx.save();
-      ctx.globalAlpha = 0.55;
-      // Simplified ghost: just the body pose, not a full character redraw with lamp.
-      ctx.translate(pose.x, pose.y);
-      ctx.rotate(-pose.angle);
-      ctx.fillStyle = Color.paper;
-      ctx.beginPath();
-      ctx.arc(0, 0, 16, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+      forVisibleWorldX(pose.x, state.cameraX, viewW, 40, (dx) => {
+        ctx.save();
+        ctx.globalAlpha = 0.55;
+        ctx.translate(dx, pose.y);
+        ctx.rotate(-pose.angle);
+        ctx.fillStyle = Color.paper;
+        ctx.beginPath();
+        ctx.arc(0, 0, 16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      });
     }
   }
 
@@ -532,7 +586,7 @@ function drawHud(ctx: CanvasRenderingContext2D, state: GameState, screen: Screen
     ctx.textBaseline = "middle";
     ctx.fillText(value, slot.x, slot.y + 2);
   };
-  const biome = biomeLabel(state.biome);
+  const biome = themeHudLabel(themeStateAt(state.depthMeters, state.seed));
   const depthLabel = biome ? `${LABELS.depth} · ${biome}` : LABELS.depth;
   drawStat(hud.depth, depthLabel, formatDepth(state.depthMeters));
   drawStat(hud.score, LABELS.score, String(state.energy.score));

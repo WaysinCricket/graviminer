@@ -1,4 +1,8 @@
 import {
+  BOUNCE_FRICTION,
+  BOUNCE_RESTITUTION,
+  BOUNCE_SOFT_RESTITUTION,
+  BOUNCE_SOFT_SPEED,
   CELL,
   CONTACT_ITERATIONS,
   CONTACT_SLOP,
@@ -7,10 +11,9 @@ import {
   MINER_FRICTION,
   MINER_RESTITUTION,
   POSE_ASSIST_DONE_ANGLE,
-  WORLD_WIDTH,
 } from "../game/constants";
 import { isBlocking } from "../terrain/blocking";
-import { isIce } from "../terrain/materials";
+import { isBounce, isIce } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import type { MinerBody } from "./MinerBody";
 import { ContourCache } from "./contourCache";
@@ -132,10 +135,24 @@ function escapeIfBuried(body: MinerBody, world: TerrainWorld): void {
 export function frictionAtContact(world: TerrainWorld, c: Contact): number {
   const i = Math.floor((c.px - c.nx * 1.2) / CELL);
   const j = Math.floor((c.py - c.ny * 1.2) / CELL);
-  return isIce(world.getCell(i, j)) ? ICE_FRICTION : MINER_FRICTION;
+  const cell = world.getCell(i, j);
+  if (isIce(cell)) return ICE_FRICTION;
+  if (isBounce(cell)) return BOUNCE_FRICTION;
+  return MINER_FRICTION;
 }
 
-function resolveContact(body: MinerBody, c: Contact, friction: number): void {
+export function restitutionAtContact(world: TerrainWorld, c: Contact, vn: number): number {
+  const i = Math.floor((c.px - c.nx * 1.2) / CELL);
+  const j = Math.floor((c.py - c.ny * 1.2) / CELL);
+  if (!isBounce(world.getCell(i, j))) return MINER_RESTITUTION;
+  if (vn > -BOUNCE_SOFT_SPEED) return Math.min(BOUNCE_RESTITUTION, BOUNCE_SOFT_RESTITUTION);
+  return BOUNCE_RESTITUTION;
+}
+
+function resolveContact(body: MinerBody, c: Contact, world: TerrainWorld): { friction: number; bounce: boolean } {
+  const friction = frictionAtContact(world, c);
+  const cell = world.getCell(Math.floor((c.px - c.nx * 1.2) / CELL), Math.floor((c.py - c.ny * 1.2) / CELL));
+  const bounce = isBounce(cell);
   const { nx, ny } = c;
   const correction = Math.max(c.pen - CONTACT_SLOP, 0) * CORRECTION_PERCENT;
   body.x += nx * correction;
@@ -150,7 +167,8 @@ function resolveContact(body: MinerBody, c: Contact, friction: number): void {
     const ry = py - body.y;
     const rCrossN = ry * nx - rx * ny;
     const inv = body.invMass + rCrossN * rCrossN * body.invInertia;
-    const jn = (-(1 + MINER_RESTITUTION) * vn) / (inv || 1);
+    const restitution = restitutionAtContact(world, c, vn);
+    const jn = (-(1 + restitution) * vn) / (inv || 1);
     body.applyImpulse(jn * nx, jn * ny, px, py);
 
     const vel2 = body.velocityAtInto(px, py, velB);
@@ -170,6 +188,7 @@ function resolveContact(body: MinerBody, c: Contact, friction: number): void {
       body.applyImpulse(jt * tx, jt * ty, px, py);
     }
   }
+  return { friction, bounce };
 }
 
 function gatherContacts(
@@ -204,8 +223,6 @@ export function collideMiner(
   world: TerrainWorld,
   dt: number,
 ): Contact[] {
-  body.x = Math.max(body.radius + 1, Math.min(WORLD_WIDTH - body.radius - 1, body.x));
-
   escapeIfBuried(body, world);
 
   const cache = contourCacheFor(world);
@@ -213,6 +230,7 @@ export function collideMiner(
   let lastCount = 0;
   body.grounded = false;
   let icy = false;
+  let bouncy = false;
 
   for (let iter = 0; iter < CONTACT_ITERATIONS; iter++) {
     const pad = body.radius + CELL * 2;
@@ -225,9 +243,9 @@ export function collideMiner(
     let gny = 0;
     for (let i = 0; i < count; i++) {
       const c = contacts[i]!;
-      const friction = frictionAtContact(world, c);
-      if (friction <= ICE_FRICTION + 1e-6) icy = true;
-      resolveContact(body, c, friction);
+      const hit = resolveContact(body, c, world);
+      if (hit.friction <= ICE_FRICTION + 1e-6) icy = true;
+      if (hit.bounce) bouncy = true;
       if (c.ny < -0.2) body.grounded = true;
       gnx += c.nx;
       gny += c.ny;
@@ -275,15 +293,19 @@ export function collideMiner(
       body.vx *= 0.9;
       body.vy *= 0.9;
     }
-  }
-
-  if (body.x < body.radius) {
-    body.x = body.radius;
-    if (body.vx < 0) body.vx = 0;
-  }
-  if (body.x > WORLD_WIDTH - body.radius) {
-    body.x = WORLD_WIDTH - body.radius;
-    if (body.vx > 0) body.vx = 0;
+  } else if (body.grounded && bouncy) {
+    // Low restitution should decay, then a firm snap so softlock stillness can fire.
+    const speed = Math.hypot(body.vx, body.vy);
+    if (speed < 3 && Math.abs(body.omega) < 0.15) {
+      body.vx *= 0.6;
+      body.vy *= 0.6;
+      body.omega *= 0.6;
+    }
+    if (speed < 1.4 && Math.abs(body.omega) < 0.08) {
+      body.vx = 0;
+      body.vy = 0;
+      body.omega = 0;
+    }
   }
 
   void dt;

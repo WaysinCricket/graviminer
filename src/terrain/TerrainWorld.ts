@@ -11,12 +11,13 @@ import {
   WORLD_CELLS_X,
 } from "../game/constants";
 import { nowMs } from "../game/perf";
+import { wrapCellX, wrapChunkX } from "../game/wrap";
 import { generateCell } from "./generate";
 import { isBlocking } from "./blocking";
 import { Cell, isOre, isSolid } from "./materials";
 
 export function packChunkKey(cx: number, cy: number): number {
-  return ((cy + 0x80000) << 3) | (cx & 7);
+  return ((cy + 0x80000) << 3) | (wrapChunkX(cx) & 7);
 }
 
 export interface DirtyRect {
@@ -174,40 +175,40 @@ export class TerrainWorld {
   }
 
   peekChunk(cx: number, cy: number): Chunk | undefined {
-    return this.chunks.get(packChunkKey(cx, cy));
+    return this.chunks.get(packChunkKey(wrapChunkX(cx), cy));
   }
 
   /**
-   * Read a cell without generating chunks. Out-of-world X is bedrock.
+   * Read a cell without generating chunks. X is cylindrical: columns wrap.
    * A missing chunk returns undefined so callers can avoid implicit generation.
    */
   peekCell(i: number, j: number): number | undefined {
-    if (i < 0 || i >= WORLD_CELLS_X) return Cell.Bedrock;
-    const cx = Math.floor(i / CHUNK_CELLS);
+    const ii = wrapCellX(i);
+    const cx = Math.floor(ii / CHUNK_CELLS);
     const cy = Math.floor(j / CHUNK_CELLS);
     const chunk = this.peekChunk(cx, cy);
     if (!chunk) return undefined;
-    const lx = i - cx * CHUNK_CELLS;
+    const lx = ii - cx * CHUNK_CELLS;
     const ly = j - cy * CHUNK_CELLS;
     return chunk.get(lx, ly);
   }
 
   getCell(i: number, j: number): number {
-    if (i < 0 || i >= WORLD_CELLS_X) return Cell.Bedrock;
-    const cx = Math.floor(i / CHUNK_CELLS);
+    const ii = wrapCellX(i);
+    const cx = Math.floor(ii / CHUNK_CELLS);
     const cy = Math.floor(j / CHUNK_CELLS);
     const chunk = this.getChunk(cx, cy);
-    const lx = i - cx * CHUNK_CELLS;
+    const lx = ii - cx * CHUNK_CELLS;
     const ly = j - cy * CHUNK_CELLS;
     return chunk.get(lx, ly);
   }
 
   setCell(i: number, j: number, value: number): boolean {
-    if (i < 0 || i >= WORLD_CELLS_X) return false;
-    const cx = Math.floor(i / CHUNK_CELLS);
+    const ii = wrapCellX(i);
+    const cx = Math.floor(ii / CHUNK_CELLS);
     const cy = Math.floor(j / CHUNK_CELLS);
     const chunk = this.getChunk(cx, cy);
-    const lx = i - cx * CHUNK_CELLS;
+    const lx = ii - cx * CHUNK_CELLS;
     const ly = j - cy * CHUNK_CELLS;
     const prev = chunk.get(lx, ly);
     if (prev === value) return false;
@@ -237,11 +238,12 @@ export class TerrainWorld {
   }
 
   getChunk(cx: number, cy: number): Chunk {
-    const k = packChunkKey(cx, cy);
+    const wx = wrapChunkX(cx);
+    const k = packChunkKey(wx, cy);
     let chunk = this.chunks.get(k);
     if (!chunk) {
       const t0 = nowMs();
-      chunk = new Chunk(cx, cy, this.seed);
+      chunk = new Chunk(wx, cy, this.seed);
       this.lastMapGenMs += nowMs() - t0;
       this.lastGenerated++;
       this.chunks.set(k, chunk);
@@ -356,12 +358,14 @@ export class TerrainWorld {
     y1: number,
     fn: (i: number, j: number, cell: number) => void,
   ): void {
-    const i0 = Math.max(0, Math.floor(x0 / CELL));
+    const i0 = Math.floor(x0 / CELL);
     const j0 = Math.floor(y0 / CELL);
-    const i1 = Math.min(WORLD_CELLS_X - 1, Math.floor(x1 / CELL));
+    const i1 = Math.floor(x1 / CELL);
     const j1 = Math.floor(y1 / CELL);
+    const span = i1 - i0;
+    const iMax = span >= WORLD_CELLS_X ? i0 + WORLD_CELLS_X - 1 : i1;
     for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
+      for (let i = i0; i <= iMax; i++) {
         fn(i, j, this.getCell(i, j));
       }
     }

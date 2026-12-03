@@ -120,7 +120,7 @@ describe("explosive ore", () => {
 });
 
 describe("theme layers", () => {
-  it("places ice and mud bands between 300 and 500m gaps, never quicksand or lava", () => {
+  it("places theme bands after a 300-500m first gap, with no liquid lava or HP", () => {
     const seed = 0x51a77e11;
     const seen = new Set<string>();
     for (let d = 0; d < 2500; d += 5) {
@@ -132,6 +132,7 @@ describe("theme layers", () => {
     const firstTheme = [...Array(600).keys()].find((d) => biomeAtDepthMeters(d, seed) !== "normal")!;
     expect(firstTheme).toBeGreaterThanOrEqual(300);
     expect(firstTheme).toBeLessThanOrEqual(500);
+    expect(new MinerBody(0, 0)).not.toHaveProperty("hp");
   });
 
   it("uses lower friction on ice and a cheaper mud dig cost, with sparser mud ore", () => {

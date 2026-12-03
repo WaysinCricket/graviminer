@@ -35,8 +35,8 @@ export class EnergySystem {
     return this.spend(cost).paid;
   }
 
-  collectOre(cell: number, scoreMult = 1): { energy: number; score: number } {
-    const energy = oreEnergy(cell);
+  collectOre(cell: number, scoreMult = 1, energyScale = 1): { energy: number; score: number } {
+    const energy = oreEnergy(cell) * energyScale;
     const score = Math.round(oreScore(cell) * scoreMult);
     this.energy = Math.min(this.max, this.energy + energy);
     this.score += score;
