@@ -12,7 +12,8 @@ export const CHUNK_SIZE = CELL * CHUNK_CELLS;
 export const WORLD_CHUNKS_X = 5;
 export const WORLD_WIDTH = WORLD_CHUNKS_X * CHUNK_SIZE;
 export const WORLD_CELLS_X = WORLD_CHUNKS_X * CHUNK_CELLS;
-export const WALL_CELLS = 3;
+/** v0.8 cancelled the side bedrock walls in favor of cylindrical wrap. Kept at 0 so spawn/math stay valid. */
+export const WALL_CELLS = 0;
 
 /** Average surface depth in world units (y increases downward). */
 export const SURFACE_Y = 280;
@@ -125,7 +126,37 @@ export const THEME_GAP_MIN = 300;
 export const THEME_GAP_MAX = 500;
 export const THEME_THICKNESS_MIN = 70;
 export const THEME_THICKNESS_MAX = 120;
+/** Hard-rock bands stay thinner than other theme layers so they are a crossing, not a wall. */
+export const HARDBAND_THICKNESS_MIN = 36;
+export const HARDBAND_THICKNESS_MAX = 52;
+/** Depth-meters of parameter blend at each theme edge (clamped per band so a thin core remains). */
+export const THEME_BLEND_METERS = 16;
 export const ICE_FRICTION = 0.08;
+export const BOUNCE_FRICTION = 0.32;
+export const BOUNCE_RESTITUTION = 0.18;
+/** Below this impact speed, bounce uses the softer coefficient so narrow tunnels settle. */
+export const BOUNCE_SOFT_SPEED = 40;
+export const BOUNCE_SOFT_RESTITUTION = 0.07;
+
+export const BRITTLE_SHATTER_MAX = 8;
+export const BRITTLE_SHATTER_COST_SCALE = 0.4;
+export const BRITTLE_DEBRIS_MAX = 10;
+export const BRITTLE_DEBRIS_MAX_CELLS = 2;
+export const BRITTLE_DEBRIS_CHANCE = 0.3;
+export const BRITTLE_DEBRIS_PER_STROKE = 3;
+
+export const MAGNET_RANGE = 72;
+export const MAGNET_HOP_INTERVAL = 0.12;
+export const MAGNET_ORE_ENERGY = 0.85;
+export const MAGNET_ORE_WIDTH = 0.8;
+export const MAGNET_HOP_CAP = 12;
+
+export const SAND_SLUMP_MAX_CELLS = 3;
+export const SAND_SLUMP_COOLDOWN = 0.5;
+export const SAND_SLUMP_SAFE_RADIUS = 32;
+
+export const HOT_ORE_WIDTH = 2.0;
+export const HOT_DIG_COST = 1.55;
 
 export const LOOSE_MAX_BODIES = 8;
 export const LOOSE_MAX_CELLS = 10;

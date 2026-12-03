@@ -14,6 +14,10 @@ export const enum Cell {
   OreGold = 12,
   OreCrystal = 13,
   OreExplosive = 14,
+  Brittle = 15,
+  Bounce = 16,
+  Sand = 17,
+  HotRock = 18,
 }
 
 export function isSolid(cell: number): boolean {
@@ -41,6 +45,22 @@ export function isLoose(cell: number): boolean {
   return cell === Cell.LooseRock || cell === Cell.LooseHardRock;
 }
 
+export function isBrittle(cell: number): boolean {
+  return cell === Cell.Brittle;
+}
+
+export function isBounce(cell: number): boolean {
+  return cell === Cell.Bounce;
+}
+
+export function isSand(cell: number): boolean {
+  return cell === Cell.Sand;
+}
+
+export function isHotRock(cell: number): boolean {
+  return cell === Cell.HotRock;
+}
+
 export function isDiggable(cell: number): boolean {
   return cell !== Cell.Empty && cell !== Cell.Bedrock && !isOre(cell);
 }
@@ -66,6 +86,14 @@ export function digCost(cell: number): number {
       return 1.30;
     case Cell.OreExplosive:
       return 0.3;
+    case Cell.Brittle:
+      return 0.22;
+    case Cell.Bounce:
+      return 0.50;
+    case Cell.Sand:
+      return 0.16;
+    case Cell.HotRock:
+      return 1.55;
     default:
       return 0;
   }
@@ -121,6 +149,14 @@ export function hardness(cell: number): number {
       return 3;
     case Cell.LooseHardRock:
       return 4;
+    case Cell.Brittle:
+      return 1;
+    case Cell.Bounce:
+      return 2;
+    case Cell.Sand:
+      return 1;
+    case Cell.HotRock:
+      return 4;
     default:
       return isOre(cell) || isExplosiveOre(cell) ? 2 : 0;
   }
@@ -163,6 +199,14 @@ export function materialPaint(cell: number): MaterialPaint {
       return { fill: "#C46AD4", speckle: "#E8A8F0", edge: "#A44AB8", glow: "#E090F0" };
     case Cell.OreExplosive:
       return { fill: "#C45C3E", speckle: "#E8A878", edge: "#8E3A28", glow: "#F0A060" };
+    case Cell.Brittle:
+      return { fill: "#D5CDE8", speckle: "#F0E8FA", edge: "#A898C0", glow: "#E8D8F8" };
+    case Cell.Bounce:
+      return { fill: "#7B9B86", speckle: "#9BB8A4", edge: "#5E7A68" };
+    case Cell.Sand:
+      return { fill: "#D2B484", speckle: "#E8D0A0", edge: "#B89868" };
+    case Cell.HotRock:
+      return { fill: "#B54A32", speckle: "#E07850", edge: "#8A3224", glow: "#F07840" };
     default:
       return { fill: "#000000", speckle: "#000000", edge: "#000000" };
   }

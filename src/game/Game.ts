@@ -3,7 +3,9 @@ import { PointerRouter, type PointerRole } from "../input/PointerRouter";
 import { EnergySystem } from "../mining/EnergySystem";
 import { digAt, digFromBody, laneAimPoint } from "../mining/DigSystem";
 import { oreCellKey, ResonanceSystem } from "../mining/ResonanceSystem";
+import { spawnBrittleDebris, pruneShards, shatterBrittle, stepBrittleShard } from "../physics/brittleDebris";
 import { collectIsolatedDebris } from "../physics/debris";
+import { attractExposedOre, createMagnetClock, type MagnetClock } from "../physics/magnetOre";
 import { MinerBody } from "../physics/MinerBody";
 import { contourCacheFor, resolveCircleCircle, stepMiner } from "../physics/collide";
 import {
@@ -17,7 +19,8 @@ import {
 import { pruneRocks, releaseUnsupportedLoose, stepLooseRock, type LooseRock } from "../physics/looseRocks";
 import type { HighScore, PlatformAdapter, SafeArea } from "../platform/types";
 import { ParticleSystem } from "../render/particles";
-import { biomeAtDepthMeters } from "../terrain/biomes";
+import { biomeAtDepthMeters, themeStateAt } from "../terrain/biomes";
+import { slumpSand } from "../terrain/slump";
 import { surfaceWorldY } from "../terrain/generate";
 import { applySpawnPlatform, placeMinerOnSpawn, spawnMinerX } from "../terrain/spawn";
 import { PoseAssist } from "../physics/poseAssist";
@@ -44,11 +47,13 @@ import {
   HAPTICS_KEY,
   HIGH_SCORE_KEY,
   LOOSE_MAX_BODIES,
+  MAGNET_ORE_ENERGY,
   MAX_FRAME_DT,
   MAX_PHYSICS_STEPS,
   PERF_HUD_KEY,
   QUALITY_KEY,
   SFX_KEY,
+  SAND_SLUMP_COOLDOWN,
   SURFACE_Y,
   VIEW_HEIGHT,
   VIEW_WIDTH,
@@ -107,6 +112,7 @@ export class Game implements GameState {
   resonance = new ResonanceSystem();
   charges: ExplosiveCharge[] = [];
   rocks: LooseRock[] = [];
+  shards: LooseRock[] = [];
   replay = new ReplayRecorder();
   dailyRun = false;
   dailyDate = dateKey();
@@ -129,6 +135,8 @@ export class Game implements GameState {
 
   private acc = 0;
   private digBudget = 0;
+  private magnetClock: MagnetClock = createMagnetClock();
+  private slumpCool = 0;
   private readonly platform: PlatformAdapter;
   private lastInvalidBeep = -999;
 
@@ -256,6 +264,9 @@ export class Game implements GameState {
     this.energy.costScale = 1;
     this.charges = [];
     this.rocks = [];
+    this.shards = [];
+    this.magnetClock = createMagnetClock();
+    this.slumpCool = 0;
     this.replay.reset();
     this.biggestBlast = 0;
     this.biggestCollapse = 0;
@@ -555,7 +566,7 @@ export class Game implements GameState {
       this.replay.tickPlayback(dt);
       const pose = this.replay.poseAt();
       if (pose) {
-        const tx = this.clampCamX(pose.x - this.viewWidth * 0.5);
+        const tx = pose.x - this.viewWidth * 0.5;
         const ty = pose.y - this.viewHeight * 0.38;
         const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
         this.cameraX += (tx - this.cameraX) * k;
@@ -585,13 +596,15 @@ export class Game implements GameState {
     this.stepDynamicBodies(dt);
 
     this.syncSwipeWorldFromCamera();
-    this.applyDig(dt);
-    this.collectOres();
-    this.resolveExplosions();
-
     const surface = surfaceWorldY(this.miner.x, this.seed);
     this.depthMeters = Math.max(0, (this.miner.y - surface) / 12);
     this.biome = biomeAtDepthMeters(this.depthMeters, this.seed);
+    this.applyDig(dt);
+    const theme = themeStateAt(this.depthMeters, this.seed);
+    attractExposedOre(this.world, this.miner.x, this.miner.y, theme.params.magnet, this.magnetClock, dt);
+    this.collectOres();
+    this.resolveExplosions();
+    if (this.slumpCool > 0) this.slumpCool = Math.max(0, this.slumpCool - dt);
 
     this.resonance.tick(dt);
     this.energy.costScale = this.resonance.digCostScale;
@@ -613,6 +626,16 @@ export class Game implements GameState {
       resolveCircleCircle(miner, r.body, 0.08, 0.4);
     }
     if (smash > this.biggestCollapse) this.biggestCollapse = smash;
+    for (const s of this.shards) {
+      stepBrittleShard(s, this.world, dt);
+      resolveCircleCircle(miner, s.body, 0.06, 0.2);
+    }
+    for (let i = 0; i < this.shards.length; i++) {
+      for (let j = i + 1; j < this.shards.length; j++) {
+        resolveCircleCircle(this.shards[i]!.body, this.shards[j]!.body, 0.05, 0.2);
+      }
+      for (const r of this.rocks) resolveCircleCircle(this.shards[i]!.body, r.body, 0.05, 0.25);
+    }
     for (let i = 0; i < this.rocks.length; i++) {
       for (let j = i + 1; j < this.rocks.length; j++) {
         resolveCircleCircle(this.rocks[i]!.body, this.rocks[j]!.body, 0.08, 0.35);
@@ -623,6 +646,7 @@ export class Game implements GameState {
     }
     this.charges = pruneCharges(this.charges);
     this.rocks = pruneRocks(this.rocks, miner.y);
+    this.shards = pruneShards(this.shards, miner.y);
   }
 
   private resolveExplosions(): void {
@@ -658,7 +682,8 @@ export class Game implements GameState {
         items.filter((it) => it.cell === item.cell).map((it) => oreCellKey(it.i, it.j)),
       );
       const mult = this.resonance.collect(this.world, item.i, item.j, item.cell, item.x, item.y, same);
-      this.energy.collectOre(item.cell, mult);
+      const magnet = themeStateAt(this.depthMeters, this.seed).params.magnet;
+      this.energy.collectOre(item.cell, mult, magnet > 0.25 ? MAGNET_ORE_ENERGY : 1);
       this.particles.spawnCollect(item.x, item.y, item.cell, preset.sparkCount);
       this.feedback.ore();
       if (this.resonance.layer > 1) this.replay.note("resonance", this.resonance.layer, item.x, item.y);
@@ -735,6 +760,14 @@ export class Game implements GameState {
     if (erasedCells.length > 0) {
       const debris = collectIsolatedDebris(this.world, erasedCells);
       erasedCells.push(...debris);
+      const shattered = shatterBrittle(this.world, this.energy, erasedCells);
+      erasedCells.push(...shattered);
+      const bits = spawnBrittleDebris(erasedCells, this.shards);
+      this.shards.push(...bits.shards);
+      if (this.slumpCool <= 0) {
+        const slump = slumpSand(this.world, this.miner.x, this.miner.y, erasedCells);
+        if (slump.filled > 0) this.slumpCool = SAND_SLUMP_COOLDOWN;
+      }
     }
 
     for (const c of erasedCells) {
@@ -874,21 +907,16 @@ export class Game implements GameState {
   }
 
   private snapCamera(): void {
-    this.cameraX = this.clampCamX(this.miner.x - this.viewWidth * 0.5);
+    this.cameraX = this.miner.x - this.viewWidth * 0.5;
     this.cameraY = this.miner.y - this.viewHeight * 0.38;
   }
 
   private updateCamera(dt: number): void {
-    const tx = this.clampCamX(this.miner.x - this.viewWidth * 0.5);
+    const tx = this.miner.x - this.viewWidth * 0.5;
     const ty = this.miner.y - this.viewHeight * 0.38;
     const k = 1 - Math.exp(-CAMERA_FOLLOW * dt);
     this.cameraX += (tx - this.cameraX) * k;
     this.cameraY += (ty - this.cameraY) * k;
-  }
-
-  private clampCamX(x: number): number {
-    const max = Math.max(0, WORLD_WIDTH - this.viewWidth);
-    return Math.max(0, Math.min(max, x));
   }
 
   /** @deprecated Prefer handlePointer; kept so older call sites still compile. */

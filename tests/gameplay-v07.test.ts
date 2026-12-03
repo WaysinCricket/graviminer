@@ -142,7 +142,7 @@ describe("safe spawn platform", () => {
     expect(pose.floorY).toBe(bounds.floorY);
     const mid = Math.floor(x / CELL);
     expect(world.getCell(mid, Math.round(pose.floorY / CELL))).toBe(Cell.Soil);
-    expect(world.getCell(0, Math.round(pose.floorY / CELL))).toBe(Cell.Bedrock);
+    expect(world.getCell(0, Math.round(pose.floorY / CELL))).not.toBe(Cell.Bedrock);
   });
 });
 

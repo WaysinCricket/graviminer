@@ -1,4 +1,5 @@
 import { CELL, LOOSE_MAX_BODIES, LOOSE_MAX_CELLS, LOOSE_SMASH_SPEED } from "../game/constants";
+import { wrapCellX } from "../game/wrap";
 import { Cell, isLoose, isSolid } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import { stepMiner } from "./collide";
@@ -12,7 +13,7 @@ export interface LooseRock {
 }
 
 function key(i: number, j: number): number {
-  return ((j + 0x100000) << 12) | (i + 0x800);
+  return ((j + 0x100000) << 12) | (wrapCellX(i) + 0x800);
 }
 
 function neighbors(i: number, j: number): [number, number][] {

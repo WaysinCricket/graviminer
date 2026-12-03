@@ -1,3 +1,4 @@
+import { wrapCellX } from "../game/wrap";
 import {
   CELL,
   DIG_BRUSH,
@@ -146,7 +147,7 @@ function emptyResult(): DigResult {
 }
 
 function cellKey(i: number, j: number): number {
-  return ((j + 0x100000) << 12) | (i + 0x800);
+  return ((j + 0x100000) << 12) | (wrapCellX(i) + 0x800);
 }
 
 /**

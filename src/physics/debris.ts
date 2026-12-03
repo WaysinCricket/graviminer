@@ -1,4 +1,5 @@
 import { CELL, DEBRIS_MAX_SIZE, DEBRIS_SEARCH_CAP } from "../game/constants";
+import { wrapCellX } from "../game/wrap";
 import { Cell, isDiggable } from "../terrain/materials";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 
@@ -11,7 +12,7 @@ export interface DebrisCell {
 }
 
 function key(i: number, j: number): number {
-  return ((j + 0x100000) << 12) | (i + 0x800);
+  return ((j + 0x100000) << 12) | (wrapCellX(i) + 0x800);
 }
 
 /**
