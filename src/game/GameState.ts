@@ -13,6 +13,7 @@ import type { DailyEntry } from "./daily";
 import type { PerfStats } from "./perf";
 import type { QualityId } from "./quality";
 import type { ReplayRecorder } from "./ReplayRecorder";
+import type { RunDebugStats } from "./RunStats";
 import type { SoftlockDetector } from "./SoftlockDetector";
 
 export type Phase = "title" | "playing" | "paused" | "gameover" | "settings";
@@ -72,4 +73,7 @@ export interface GameState {
   biggestBlast: number;
   biggestCollapse: number;
   biome: BiomeId;
+  /** Live or last-settled local energy-economy debug stats. */
+  runStats: RunDebugStats;
+  lastRunStats: RunDebugStats | null;
 }

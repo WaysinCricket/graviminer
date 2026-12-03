@@ -214,6 +214,10 @@ function gatherContacts(
   return n;
 }
 
+function isTilted(body: MinerBody): boolean {
+  return Math.abs(Math.atan2(Math.sin(body.angle), Math.cos(body.angle))) > POSE_ASSIST_DONE_ANGLE;
+}
+
 /**
  * Collide the miner circle against a local marching-squares contour of the mask.
  * The contour is cached and versioned so iterations (and still frames) reuse it.
@@ -256,7 +260,10 @@ export function collideMiner(
       if (speed < 40) {
         body.vx *= 0.7;
         body.vy *= 0.7;
-        body.omega *= 0.7;
+        // Narrow-channel linear damping must not cancel pose-assist Δω, or
+        // an inverted miner in a tight pocket (or bounce/ice squeeze) stays
+        // inverted for a long time.
+        if (!isTilted(body)) body.omega *= 0.7;
         const gl = Math.hypot(gnx, gny);
         if (gl > 0.1) {
           body.x += (gnx / gl) * 0.35;
@@ -267,13 +274,12 @@ export function collideMiner(
   }
 
   body.icy = icy;
+  const tilted = isTilted(body);
   if (body.grounded && !icy) {
     const speed = Math.hypot(body.vx, body.vy);
     // A tilted miner may be under pose-assist torque. The rest-snap would
     // zero the tiny per-step Δω and the rolling vx that friction produces,
     // so the flip would stall. Upright rest still snaps as before.
-    const tilted =
-      Math.abs(Math.atan2(Math.sin(body.angle), Math.cos(body.angle))) > POSE_ASSIST_DONE_ANGLE;
     if (!tilted) {
       if (speed < 10 && Math.abs(body.omega) < 0.6) {
         body.vx *= 0.5;
@@ -288,23 +294,26 @@ export function collideMiner(
     }
   } else if (body.grounded && icy) {
     // Ice should stay slippery: only a very light settle, no hard snap to rest.
+    // Pose assist already no-ops on ice, so tumbling there stays natural.
     const speed = Math.hypot(body.vx, body.vy);
     if (speed < 1.2 && Math.abs(body.omega) < 0.08) {
       body.vx *= 0.9;
       body.vy *= 0.9;
     }
   } else if (body.grounded && bouncy) {
-    // Low restitution should decay, then a firm snap so softlock stillness can fire.
+    // Low restitution should decay, then a firm linear snap so softlock
+    // stillness can fire. Do not zero omega while inverted: pose assist
+    // still runs on bounce (it is not treated as ice).
     const speed = Math.hypot(body.vx, body.vy);
     if (speed < 3 && Math.abs(body.omega) < 0.15) {
       body.vx *= 0.6;
       body.vy *= 0.6;
-      body.omega *= 0.6;
+      if (!tilted) body.omega *= 0.6;
     }
     if (speed < 1.4 && Math.abs(body.omega) < 0.08) {
       body.vx = 0;
       body.vy = 0;
-      body.omega = 0;
+      if (!tilted) body.omega = 0;
     }
   }
 

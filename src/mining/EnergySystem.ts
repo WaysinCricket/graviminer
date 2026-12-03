@@ -9,6 +9,12 @@ export class EnergySystem {
   depletedTime = 0;
   /** Extra scale applied to dig costs (resonance). */
   costScale = 1;
+  /** Actual energy spent this run (debug economy). */
+  spent = 0;
+  /** Actual energy added to the tank this run, after the cap (debug economy). */
+  gained = 0;
+  /** Ore energy discarded because the tank was already at cap (debug economy). */
+  capped = 0;
 
   constructor(max = ENERGY_MAX, start?: number) {
     this.max = max;
@@ -24,6 +30,7 @@ export class EnergySystem {
     if (this.energy <= 0) return { spent: 0, paid: false };
     const spent = Math.min(cost, this.energy);
     this.energy -= spent;
+    this.spent += spent;
     if (this.energy < 1e-10) this.energy = 0;
     return { spent, paid: spent + 1e-10 >= cost };
   }
@@ -38,7 +45,11 @@ export class EnergySystem {
   collectOre(cell: number, scoreMult = 1, energyScale = 1): { energy: number; score: number } {
     const energy = oreEnergy(cell) * energyScale;
     const score = Math.round(oreScore(cell) * scoreMult);
-    this.energy = Math.min(this.max, this.energy + energy);
+    const room = this.max - this.energy;
+    const added = Math.min(room, energy);
+    this.energy += added;
+    this.gained += added;
+    this.capped += energy - added;
     this.score += score;
     if (this.energy > 0) this.depletedTime = 0;
     return { energy, score };
@@ -62,5 +73,8 @@ export class EnergySystem {
     this.score = 0;
     this.depletedTime = 0;
     this.costScale = 1;
+    this.spent = 0;
+    this.gained = 0;
+    this.capped = 0;
   }
 }

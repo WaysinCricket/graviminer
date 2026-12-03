@@ -149,8 +149,15 @@ export function addLaneChannelPath(
   ctx.lineTo(-r, len);
   ctx.arc(0, len, r, Math.PI, 0, true);
   ctx.lineTo(r, 0);
-  ctx.arc(0, 0, r, 0, Math.PI, true);
-  ctx.closePath();
+  // Center lane is clipped to the forward half-plane: flat diameter at the
+  // miner, no rear cap behind the body. Side tunnels keep a near cap, which
+  // already lies in the miner's forward half-plane.
+  if (lane === 0) {
+    ctx.closePath();
+  } else {
+    ctx.arc(0, 0, r, 0, Math.PI, true);
+    ctx.closePath();
+  }
   ctx.restore();
 }
 

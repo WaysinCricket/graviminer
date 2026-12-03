@@ -61,6 +61,7 @@ import {
 } from "./constants";
 import { dateKey, dailySeed, loadDailyBoard, recordDailyScore, type DailyEntry } from "./daily";
 import type { EndReason, GameState, Phase } from "./GameState";
+import { emptyRunStats, formatRunStats, type RunDebugStats } from "./RunStats";
 import { ReplayRecorder } from "./ReplayRecorder";
 import { SoftlockDetector } from "./SoftlockDetector";
 import { nowMs, PerfStats } from "./perf";
@@ -120,6 +121,8 @@ export class Game implements GameState {
   biggestBlast = 0;
   biggestCollapse = 0;
   biome: import("../terrain/biomes").BiomeId = "normal";
+  runStats: RunDebugStats = emptyRunStats();
+  lastRunStats: RunDebugStats | null = null;
 
   pointerDown = false;
   pointerViewX = 0;
@@ -243,6 +246,7 @@ export class Game implements GameState {
     this.phase = "playing";
     this.time = 0;
     this.acc = 0;
+    this.resetRunStats();
     this.digBudget = 0;
     this.hintTime = 6.5;
     this.newBest = false;
@@ -561,6 +565,7 @@ export class Game implements GameState {
         digging: this.digActive,
       });
       if (this.phase === "playing") this.tickSoftlock(dt);
+      this.runStats = this.debugRunStats();
     } else if (this.phase === "gameover") {
       this.particles.update(dt);
       this.replay.tickPlayback(dt);
@@ -861,6 +866,7 @@ export class Game implements GameState {
         dug: this.digActive,
         score: this.energy.score,
         assisting: this.poseAssist.engaged,
+        recovering: this.poseAssist.recovering,
       },
       dt,
       true,
@@ -879,6 +885,7 @@ export class Game implements GameState {
     this.softlock.reset();
     this.resetInput();
     this.replay.finalize();
+    this.captureRunStats(reason);
     this.requestWorldRedraw();
     if (this.dailyRun) {
       this.dailyBoard = recordDailyScore(this.platform, {
@@ -904,6 +911,37 @@ export class Game implements GameState {
         this.saveHighScore();
       }
     }
+  }
+
+  private resetRunStats(): void {
+    this.runStats = emptyRunStats();
+    // lastRunStats keeps the previous settlement for the profiler / console.
+  }
+
+  private captureRunStats(reason: EndReason): void {
+    this.runStats = {
+      energyGained: this.energy.gained,
+      energySpent: this.energy.spent,
+      energyCapped: this.energy.capped,
+      duration: this.time,
+      endReason: reason,
+    };
+    this.lastRunStats = { ...this.runStats };
+    if (this.showPerf) {
+      console.info(`[GRAVIMINER run] ${formatRunStats(this.runStats)}`);
+    }
+  }
+
+  /** Live energy-economy snapshot for the current or just-settled run. */
+  debugRunStats(): RunDebugStats {
+    if (this.lastRunStats && this.phase === "gameover") return this.lastRunStats;
+    return {
+      energyGained: this.energy.gained,
+      energySpent: this.energy.spent,
+      energyCapped: this.energy.capped,
+      duration: this.time,
+      endReason: this.endReason,
+    };
   }
 
   private snapCamera(): void {

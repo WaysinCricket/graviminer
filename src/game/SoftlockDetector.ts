@@ -4,10 +4,9 @@ import type { MinerBody } from "../physics/MinerBody";
 import type { TerrainWorld } from "../terrain/TerrainWorld";
 import {
   SOFTLOCK_CHECK_INTERVAL,
-  SOFTLOCK_PROGRESS_ANGLE,
   SOFTLOCK_PROGRESS_DISTANCE,
+  SOFTLOCK_PROGRESS_HOLD,
   SOFTLOCK_PROMPT_TIME,
-  SOFTLOCK_STILL_OMEGA,
   SOFTLOCK_STILL_SPEED,
   SOFTLOCK_TRAP_TIME,
 } from "./constants";
@@ -25,6 +24,12 @@ export interface SoftlockSample {
   score: number;
   /** Player pose assist is engaged; spin may be a righting torque, not travel. */
   assisting?: boolean;
+  /**
+   * A one-shot pose recovery is engaged or about to start. The trap
+   * countdown waits for that attempt to finish before confirming escape
+   * is impossible.
+   */
+  recovering?: boolean;
 }
 
 /**
@@ -43,9 +48,9 @@ export class SoftlockDetector {
   private didInitialCheck = false;
   private anchorX = 0;
   private anchorY = 0;
-  private anchorAngle = 0;
   private anchorScore = 0;
   private hasAnchor = false;
+  private awayTime = 0;
 
   /** Seconds left on the confirmed-trap countdown, or 0 if it is not armed. */
   get trapCountdown(): number {
@@ -66,6 +71,7 @@ export class SoftlockDetector {
     this.checkAcc = 0;
     this.didInitialCheck = false;
     this.hasAnchor = false;
+    this.awayTime = 0;
   }
 
   dismissPrompt(): void {
@@ -83,7 +89,7 @@ export class SoftlockDetector {
     const { body, energy } = sample;
     if (!this.hasAnchor) this.markProgress(sample);
 
-    const progressed = this.hasProgress(sample);
+    const progressed = this.noteProgress(sample, dt);
     if (progressed) {
       this.markProgress(sample);
       this.attemptElapsed = 0;
@@ -101,22 +107,23 @@ export class SoftlockDetector {
     }
 
     const speed = Math.hypot(body.vx, body.vy);
-    const angStill = Math.abs(body.omega) <= SOFTLOCK_STILL_OMEGA;
-    // Pose assist in a tight pocket can raise omega without the miner
-    // actually travelling. That must not block a confirmed trap. A miner
-    // who is successfully rolling has linear speed above the still threshold.
-    const still =
-      speed <= SOFTLOCK_STILL_SPEED && (angStill || !!sample.assisting);
+    // In-place spin is not travel. Linear speed alone decides stillness.
+    const still = speed <= SOFTLOCK_STILL_SPEED;
     // Free fall is excluded because a falling miner is not "still". Contact
     // flicker / slop bounce must not reset a confirmed trap, so we do not
     // require body.grounded on every frame.
     const hasLegal = this.lastQuery?.hasLegal === true;
     // Energy at zero is owned by the energy-grace settlement, not TRAPPED.
     // Residual energy that cannot pay for any legal dig can still trap.
+    // A live pose-recovery attempt is given its full window before we
+    // confirm that escape is impossible.
+    const recovering = !!sample.recovering || !!sample.assisting;
     const confirmed =
-      still && !hasLegal && energy.energy > 0 && this.lastQuery !== null;
+      still && !hasLegal && energy.energy > 0 && this.lastQuery !== null && !recovering;
 
-    if (confirmed) {
+    if (recovering) {
+      // Freeze the countdown; do not reset it, and do not arm it yet.
+    } else if (confirmed) {
       this.trapElapsed += dt;
       if (this.trapElapsed >= SOFTLOCK_TRAP_TIME) {
         this.promptVisible = false;
@@ -153,23 +160,33 @@ export class SoftlockDetector {
     return "none";
   }
 
-  private hasProgress(sample: SoftlockSample): boolean {
-    if (sample.dug) return true;
+  /**
+   * Real escape progress: collected score, or a committed net displacement
+   * away from the progress home. In-place spin, slight back-and-forth,
+   * pose-assist motion, and digging that does not move the miner do not
+   * count.
+   */
+  private noteProgress(sample: SoftlockSample, dt: number): boolean {
+    if (sample.assisting || sample.recovering) {
+      this.awayTime = 0;
+      return false;
+    }
     if (sample.score > this.anchorScore) return true;
     const dx = sample.body.x - this.anchorX;
     const dy = sample.body.y - this.anchorY;
-    if (Math.hypot(dx, dy) >= SOFTLOCK_PROGRESS_DISTANCE) return true;
-    let da = sample.body.angle - this.anchorAngle;
-    da = Math.atan2(Math.sin(da), Math.cos(da));
-    if (Math.abs(da) >= SOFTLOCK_PROGRESS_ANGLE) return true;
+    if (Math.hypot(dx, dy) >= SOFTLOCK_PROGRESS_DISTANCE) {
+      this.awayTime += dt;
+      return this.awayTime >= SOFTLOCK_PROGRESS_HOLD;
+    }
+    this.awayTime = 0;
     return false;
   }
 
   private markProgress(sample: SoftlockSample): void {
     this.anchorX = sample.body.x;
     this.anchorY = sample.body.y;
-    this.anchorAngle = sample.body.angle;
     this.anchorScore = sample.score;
     this.hasAnchor = true;
+    this.awayTime = 0;
   }
 }
